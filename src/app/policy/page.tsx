@@ -373,6 +373,11 @@ export default function PolicyProposalPage() {
               <CheckCircle2 className="h-3.5 w-3.5" />
               Saved Config #{savedConfigId}
             </span>
+          ) : AMMORA_DEPLOYMENT_PROFILE.configId ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-[11px] font-medium text-emerald-700">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Config #{AMMORA_DEPLOYMENT_PROFILE.configId} Active (Env)
+            </span>
           ) : (
             <span className="rounded-full bg-amber-50 px-3 py-1 text-[11px] font-medium text-amber-800">
               No Config ID registered yet

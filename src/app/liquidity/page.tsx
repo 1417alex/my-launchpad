@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { ExternalLink, RefreshCw, ShieldAlert } from 'lucide-react';
 import { DEMO_LIQUIDITY } from '@/lib/demo-data';
 import { useWallet } from '@/components/WalletProvider';
@@ -13,12 +13,19 @@ import {
   decodeUint256,
   encodeCurveMigrate,
   encodeCurveRead,
+  decodeString,
   encodeDecimals,
+  encodeSymbol,
   ethCall,
   formatUnits,
   waitForReceipt,
 } from '@/lib/ammora-onchain-encoder';
 import { getEthereumProvider, shortAddress } from '@/lib/wallet';
+import { readSavedCurves, upsertSavedCurve, type SavedCurveEntry } from '@/lib/launched-tokens';
+
+const NOT_A_CURVE_MSG =
+  'This address is not an active bonding curve contract — paste the curve address (from Tokens minted on your launch tx).';
+const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 
 interface CurveStatusSnapshot {
   status: number;
@@ -34,6 +41,7 @@ interface CurveStatusSnapshot {
 export default function LiquidityPage() {
   const { address, isOnGiwaSepolia, connect, switchToGiwa } = useWallet();
 
+  const [savedCurves, setSavedCurves] = useState<SavedCurveEntry[]>([]);
   const [curveInput, setCurveInput] = useState('');
   const [snapshot, setSnapshot] = useState<CurveStatusSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
@@ -41,23 +49,19 @@ export default function LiquidityPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [txHash, setTxHash] = useState<`0x${string}` | null>(null);
 
-  useEffect(() => {
-    try {
-      const savedCurve = window.localStorage.getItem(LAST_CURVE_ADDRESS_STORAGE_KEY);
-      if (savedCurve && savedCurve.trim()) {
-        setCurveInput(savedCurve.trim());
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
-
-  async function handleReadStatus() {
+  const loadCurveStatus = useCallback(async (rawAddr: string) => {
     setErrorMsg(null);
     setStatusMsg(null);
+    const trimmed = rawAddr.trim();
+    if (!/^0x[0-9a-fA-F]{40}$/.test(trimmed)) {
+      setSnapshot(null);
+      setErrorMsg('Enter a valid 20-byte 0x curve address.');
+      return;
+    }
+
     setBusy(true);
     try {
-      const curveAddr = assertAddress(curveInput, 'Curve address');
+      const curveAddr = assertAddress(trimmed, 'Curve address');
       const [statusHex, baseTokenHex, quoteTokenHex, baseResHex, quoteResHex, migQuoteHex, migBaseHex] =
         await Promise.all([
           ethCall(curveAddr, encodeCurveRead('status')),
@@ -69,18 +73,32 @@ export default function LiquidityPage() {
           ethCall(curveAddr, encodeCurveRead('migrationBaseThreshold')),
         ]);
 
+      const status = Number(decodeUint256(statusHex));
       const baseToken = decodeAddress(baseTokenHex);
+
+      if (!(status === 1 || status === 2 || status === 3) || baseToken.toLowerCase() === ZERO_ADDRESS) {
+        setSnapshot(null);
+        setErrorMsg(NOT_A_CURVE_MSG);
+        return;
+      }
+
       let baseDecimals = 9;
+      let baseSymbol = 'TOKEN';
       try {
-        const decHex = await ethCall(baseToken, encodeDecimals());
+        const [decHex, symHex] = await Promise.all([
+          ethCall(baseToken, encodeDecimals()),
+          ethCall(baseToken, encodeSymbol()),
+        ]);
         const dec = Number(decodeUint256(decHex));
         if (Number.isInteger(dec) && dec >= 0 && dec <= 18) baseDecimals = dec;
+        const sym = decodeString(symHex);
+        if (sym) baseSymbol = sym;
       } catch {
         baseDecimals = 9;
       }
 
       const next: CurveStatusSnapshot = {
-        status: Number(decodeUint256(statusHex)),
+        status,
         baseToken,
         quoteToken: decodeAddress(quoteTokenHex),
         baseDecimals,
@@ -90,14 +108,35 @@ export default function LiquidityPage() {
         migrationBaseThreshold: decodeUint256(migBaseHex),
       };
       setSnapshot(next);
-      setStatusMsg(`Loaded live curve status: ${curveStatusLabel(next.status)}.`);
-    } catch (err) {
+      const updated = upsertSavedCurve({
+        curveAddress: curveAddr,
+        tokenAddress: baseToken,
+        symbol: baseSymbol,
+        status: next.status,
+      });
+      setSavedCurves(updated);
+      try {
+        window.localStorage.setItem(LAST_CURVE_ADDRESS_STORAGE_KEY, curveAddr);
+      } catch {
+        // ignore storage errors
+      }
+      setStatusMsg(`Loaded live curve status: ${curveStatusLabel(next.status)} (${baseSymbol}).`);
+    } catch {
       setSnapshot(null);
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to read curve status.');
+      setErrorMsg(NOT_A_CURVE_MSG);
     } finally {
       setBusy(false);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    const list = readSavedCurves();
+    setSavedCurves(list);
+    if (list[0]) {
+      setCurveInput(list[0].curveAddress);
+      void loadCurveStatus(list[0].curveAddress);
+    }
+  }, [loadCurveStatus]);
 
   async function handleMigrate() {
     setErrorMsg(null);
@@ -197,6 +236,31 @@ export default function LiquidityPage() {
           ) : null}
         </div>
 
+        {savedCurves.length > 0 && (
+          <label className="block space-y-1">
+            <span className="text-graphite-500">Saved Tokens / Curves</span>
+            <select
+              value={savedCurves.some((c) => c.curveAddress.toLowerCase() === curveInput.trim().toLowerCase()) ? curveInput.trim() : ''}
+              onChange={(e) => {
+                if (e.target.value) {
+                  setCurveInput(e.target.value);
+                  setSnapshot(null);
+                  setErrorMsg(null);
+                  void loadCurveStatus(e.target.value);
+                }
+              }}
+              className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2 font-mono text-[11px] text-graphite-900"
+            >
+              <option value="">Choose a saved curve or paste below…</option>
+              {savedCurves.map((c) => (
+                <option key={c.curveAddress} value={c.curveAddress}>
+                  {c.symbol} — {shortAddress(c.curveAddress)}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+
         <div className="flex flex-wrap items-end gap-2">
           <label className="min-w-[260px] flex-1 space-y-1">
             <span className="text-graphite-500">Curve Contract Address</span>
@@ -206,6 +270,7 @@ export default function LiquidityPage() {
               onChange={(e) => {
                 setCurveInput(e.target.value);
                 setSnapshot(null);
+                setErrorMsg(null);
               }}
               placeholder="0x... (pre-filled after Create Token)"
               className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2 font-mono text-[11px] text-graphite-900"
@@ -214,7 +279,7 @@ export default function LiquidityPage() {
           <button
             type="button"
             disabled={busy || !curveInput.trim()}
-            onClick={() => void handleReadStatus()}
+            onClick={() => void loadCurveStatus(curveInput)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-graphite-100 bg-canvas px-3.5 py-2 font-medium text-graphite-800 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
           >
             <RefreshCw className="h-3.5 w-3.5" />
@@ -259,24 +324,24 @@ export default function LiquidityPage() {
             <div className="grid grid-cols-1 gap-2 font-mono text-[11px] sm:grid-cols-2">
               <div>
                 <span className="text-graphite-500">quoteReserve: </span>
-                <span className="text-graphite-900">{formatUnits(snapshot.quoteReserve, 18, 6)} WETH</span>
+                <span className="text-graphite-900">{formatUnits(snapshot.quoteReserve, 18, 12)} WETH</span>
               </div>
               <div>
                 <span className="text-graphite-500">migrationQuoteThreshold: </span>
                 <span className="text-graphite-900">
-                  {formatUnits(snapshot.migrationQuoteThreshold, 18, 6)} WETH
+                  {formatUnits(snapshot.migrationQuoteThreshold, 18, 12)} WETH
                 </span>
               </div>
               <div>
                 <span className="text-graphite-500">baseReserve: </span>
                 <span className="text-graphite-900">
-                  {formatUnits(snapshot.baseReserve, snapshot.baseDecimals, 4)}
+                  {formatUnits(snapshot.baseReserve, snapshot.baseDecimals, 6)}
                 </span>
               </div>
               <div>
                 <span className="text-graphite-500">migrationBaseThreshold: </span>
                 <span className="text-graphite-900">
-                  {formatUnits(snapshot.migrationBaseThreshold, snapshot.baseDecimals, 4)}
+                  {formatUnits(snapshot.migrationBaseThreshold, snapshot.baseDecimals, 6)}
                 </span>
               </div>
               <div>

@@ -1,13 +1,14 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
-import { ExternalLink, RefreshCw, ShieldAlert } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { CheckCircle2, ExternalLink, RefreshCw, ShieldAlert } from 'lucide-react';
 import { useWallet } from '@/components/WalletProvider';
-import { getExplorerTxUrl } from '@/config/chain';
+import { getExplorerAddressUrl, getExplorerTxUrl } from '@/config/chain';
 import {
   GIWA_WETH_ADDRESS,
   LAST_CURVE_ADDRESS_STORAGE_KEY,
   assertAddress,
+  curveStatusLabel,
   decodeAddress,
   decodeString,
   decodeUint256,
@@ -26,19 +27,49 @@ import {
   waitForReceipt,
 } from '@/lib/ammora-onchain-encoder';
 import { getEthereumProvider, shortAddress } from '@/lib/wallet';
+import { readSavedCurves, upsertSavedCurve, type SavedCurveEntry } from '@/lib/launched-tokens';
+
+const NOT_A_CURVE_MSG =
+  'This address is not an active bonding curve contract — paste the curve address (from Tokens minted on your launch tx).';
+const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
+
+interface VerifiedCurveInfo {
+  curveAddr: `0x${string}`;
+  status: number;
+  baseToken: `0x${string}`;
+  quoteToken: `0x${string}`;
+  baseSymbol: string;
+  baseDecimals: number;
+  quoteReserve: bigint;
+  migrationQuoteThreshold: bigint;
+}
+
+function computeSafeTestBuyAmount(quoteReserve: bigint, threshold: bigint): string {
+  const minFloor = 100_000_000_000n; // 0.0000001 WETH
+  if (threshold <= 0n) return '0.0000001';
+  const remaining = threshold > quoteReserve ? threshold - quoteReserve : 0n;
+  const tenPct = remaining / 10n;
+  const chosen = tenPct >= minFloor ? tenPct : minFloor;
+  return formatUnits(chosen, 18, 12);
+}
+
+function isRevertLike(msg: string): boolean {
+  return /revert|call exception|invalid opcode|execution reverted|missing revert data/i.test(msg);
+}
 
 export function CurveSwapPanel() {
   const { address, isOnGiwaSepolia, connect, switchToGiwa } = useWallet();
 
+  const [savedCurves, setSavedCurves] = useState<SavedCurveEntry[]>([]);
   const [curveInput, setCurveInput] = useState('');
   const [side, setSide] = useState<'buy' | 'sell'>('buy');
-  const [amountInput, setAmountInput] = useState('0.01');
-  const [wrapAmountInput, setWrapAmountInput] = useState('0.05');
+  const [amountInput, setAmountInput] = useState('0.0000001');
+  const [wrapAmountInput, setWrapAmountInput] = useState('0.0001');
   const [slippageBps, setSlippageBps] = useState('100');
 
-  const [baseTokenAddr, setBaseTokenAddr] = useState<`0x${string}` | null>(null);
-  const [baseSymbol, setBaseSymbol] = useState('TOKEN');
-  const [baseDecimals, setBaseDecimals] = useState(9);
+  const [curveInfo, setCurveInfo] = useState<VerifiedCurveInfo | null>(null);
+  const [curveCheckError, setCurveCheckError] = useState<string | null>(null);
+  const [checkingCurve, setCheckingCurve] = useState(false);
 
   const [quotedOutRaw, setQuotedOutRaw] = useState<bigint | null>(null);
   const [allowanceRaw, setAllowanceRaw] = useState<bigint | null>(null);
@@ -49,71 +80,151 @@ export function CurveSwapPanel() {
   const [txHash, setTxHash] = useState<`0x${string}` | null>(null);
 
   useEffect(() => {
-    try {
-      const savedCurve = window.localStorage.getItem(LAST_CURVE_ADDRESS_STORAGE_KEY);
-      if (savedCurve && savedCurve.trim()) {
-        setCurveInput(savedCurve.trim());
-      }
-    } catch {
-      // ignore storage errors
+    const list = readSavedCurves();
+    setSavedCurves(list);
+    if (list[0]) {
+      setCurveInput(list[0].curveAddress);
     }
   }, []);
 
-  async function loadCurveMetadata(curveAddr: `0x${string}`): Promise<{
-    baseAddr: `0x${string}`;
-    decimals: number;
-    symbol: string;
-  }> {
-    const baseHex = await ethCall(curveAddr, encodeCurveRead('baseToken'));
-    const baseAddr = decodeAddress(baseHex);
-    const [decHex, symHex] = await Promise.all([
-      ethCall(baseAddr, encodeDecimals()),
-      ethCall(baseAddr, encodeSymbol()),
-    ]);
-    const dec = Number(decodeUint256(decHex));
-    const resolvedDec = Number.isInteger(dec) && dec >= 0 && dec <= 18 ? dec : 9;
-    const sym = decodeString(symHex) || 'TOKEN';
-    setBaseTokenAddr(baseAddr);
-    setBaseDecimals(resolvedDec);
-    setBaseSymbol(sym);
-    return { baseAddr, decimals: resolvedDec, symbol: sym };
-  }
+  const verifyCurve = useCallback(async (rawAddr: string): Promise<VerifiedCurveInfo | null> => {
+    const trimmed = rawAddr.trim();
+    if (!/^0x[0-9a-fA-F]{40}$/.test(trimmed)) {
+      setCurveInfo(null);
+      setCurveCheckError(null);
+      return null;
+    }
+
+    setCheckingCurve(true);
+    setCurveCheckError(null);
+    try {
+      const curveAddr = assertAddress(trimmed, 'Curve address');
+      const [statusHex, baseTokenHex, quoteTokenHex, quoteResHex, migQuoteHex] = await Promise.all([
+        ethCall(curveAddr, encodeCurveRead('status')),
+        ethCall(curveAddr, encodeCurveRead('baseToken')),
+        ethCall(curveAddr, encodeCurveRead('quoteToken')),
+        ethCall(curveAddr, encodeCurveRead('quoteReserve')),
+        ethCall(curveAddr, encodeCurveRead('migrationQuoteThreshold')),
+      ]);
+
+      const status = Number(decodeUint256(statusHex));
+      const baseToken = decodeAddress(baseTokenHex);
+      const quoteToken = decodeAddress(quoteTokenHex);
+
+      if (
+        !(status === 1 || status === 2 || status === 3) ||
+        baseToken.toLowerCase() === ZERO_ADDRESS
+      ) {
+        setCurveInfo(null);
+        setCurveCheckError(NOT_A_CURVE_MSG);
+        return null;
+      }
+
+      let baseDecimals = 9;
+      let baseSymbol = 'TOKEN';
+      try {
+        const [decHex, symHex] = await Promise.all([
+          ethCall(baseToken, encodeDecimals()),
+          ethCall(baseToken, encodeSymbol()),
+        ]);
+        const dec = Number(decodeUint256(decHex));
+        if (Number.isInteger(dec) && dec >= 0 && dec <= 18) baseDecimals = dec;
+        const sym = decodeString(symHex);
+        if (sym) baseSymbol = sym;
+      } catch {
+        // keep defaults
+      }
+
+      const info: VerifiedCurveInfo = {
+        curveAddr,
+        status,
+        baseToken,
+        quoteToken,
+        baseSymbol,
+        baseDecimals,
+        quoteReserve: decodeUint256(quoteResHex),
+        migrationQuoteThreshold: decodeUint256(migQuoteHex),
+      };
+      setCurveInfo(info);
+      setCurveCheckError(null);
+      const updated = upsertSavedCurve({
+        curveAddress: info.curveAddr,
+        tokenAddress: info.baseToken,
+        symbol: info.baseSymbol,
+        status: info.status,
+      });
+      setSavedCurves(updated);
+      try {
+        window.localStorage.setItem(LAST_CURVE_ADDRESS_STORAGE_KEY, info.curveAddr);
+      } catch {
+        // ignore storage errors
+      }
+      return info;
+    } catch {
+      setCurveInfo(null);
+      setCurveCheckError(NOT_A_CURVE_MSG);
+      return null;
+    } finally {
+      setCheckingCurve(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const trimmed = curveInput.trim();
+    if (!/^0x[0-9a-fA-F]{40}$/.test(trimmed)) {
+      setCurveInfo(null);
+      setCurveCheckError(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      void verifyCurve(trimmed);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [curveInput, verifyCurve]);
+
+  const baseSymbol = curveInfo?.baseSymbol ?? 'TOKEN';
+  const baseDecimals = curveInfo?.baseDecimals ?? 9;
 
   async function handleQuote() {
     setErrorMsg(null);
     setStatusMsg(null);
     setBusy(true);
     try {
-      const curveAddr = assertAddress(curveInput, 'Curve address');
-      const meta = baseTokenAddr
-        ? { baseAddr: baseTokenAddr, decimals: baseDecimals, symbol: baseSymbol }
-        : await loadCurveMetadata(curveAddr);
+      const info = curveInfo ?? (await verifyCurve(curveInput));
+      if (!info) {
+        throw new Error(NOT_A_CURVE_MSG);
+      }
 
       const baseForQuote = side === 'sell';
-      const inDecimals = baseForQuote ? meta.decimals : 18;
+      const inDecimals = baseForQuote ? info.baseDecimals : 18;
       const amountIn = parseUnits(amountInput, inDecimals);
       if (amountIn <= 0n) {
         throw new Error('Enter an amount greater than 0.');
       }
 
-      const quoteHex = await ethCall(curveAddr, encodeCurveQuoteExactInput(amountIn, baseForQuote));
+      const quoteHex = await ethCall(info.curveAddr, encodeCurveQuoteExactInput(amountIn, baseForQuote));
       const outRaw = decodeUint256(quoteHex);
       setQuotedOutRaw(outRaw);
 
       if (address) {
-        const tokenToCheck = baseForQuote ? meta.baseAddr : GIWA_WETH_ADDRESS;
-        const allowHex = await ethCall(tokenToCheck, encodeAllowance(address, curveAddr));
+        const tokenToCheck = baseForQuote ? info.baseToken : GIWA_WETH_ADDRESS;
+        const allowHex = await ethCall(tokenToCheck, encodeAllowance(address, info.curveAddr));
         setAllowanceRaw(decodeUint256(allowHex));
       } else {
         setAllowanceRaw(null);
       }
 
-      const outDecimals = baseForQuote ? 18 : meta.decimals;
-      const outSymbol = baseForQuote ? 'WETH' : meta.symbol;
-      setStatusMsg(`Live quote: ~${formatUnits(outRaw, outDecimals, 6)} ${outSymbol}.`);
+      const outDecimals = baseForQuote ? 18 : info.baseDecimals;
+      const outSymbol = baseForQuote ? 'WETH' : info.baseSymbol;
+      setStatusMsg(`Live quote: ~${formatUnits(outRaw, outDecimals, 10)} ${outSymbol}.`);
     } catch (err) {
       setQuotedOutRaw(null);
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to fetch quote from curve.');
+      const rawMsg = err instanceof Error ? err.message : '';
+      setErrorMsg(
+        isRevertLike(rawMsg)
+          ? "Amount exceeds curve's remaining threshold or leaves dust — try a smaller amount."
+          : rawMsg || 'Failed to fetch quote from curve.',
+      );
     } finally {
       setBusy(false);
     }
@@ -159,7 +270,9 @@ export function CurveSwapPanel() {
       }
     } catch (err) {
       const code = (err as { code?: number })?.code;
-      setErrorMsg(code === 4001 ? 'Transaction canceled in wallet.' : err instanceof Error ? err.message : 'Wrap failed.');
+      setErrorMsg(
+        code === 4001 ? 'Transaction canceled in wallet.' : err instanceof Error ? err.message : 'Wrap failed.',
+      );
     } finally {
       setBusy(false);
     }
@@ -176,20 +289,20 @@ export function CurveSwapPanel() {
     }
     setBusy(true);
     try {
-      const curveAddr = assertAddress(curveInput, 'Curve address');
-      const meta = baseTokenAddr
-        ? { baseAddr: baseTokenAddr, decimals: baseDecimals, symbol: baseSymbol }
-        : await loadCurveMetadata(curveAddr);
+      const info = curveInfo ?? (await verifyCurve(curveInput));
+      if (!info) {
+        throw new Error(NOT_A_CURVE_MSG);
+      }
 
       const baseForQuote = side === 'sell';
-      const inDecimals = baseForQuote ? meta.decimals : 18;
-      const tokenToApprove = baseForQuote ? meta.baseAddr : GIWA_WETH_ADDRESS;
+      const inDecimals = baseForQuote ? info.baseDecimals : 18;
+      const tokenToApprove = baseForQuote ? info.baseToken : GIWA_WETH_ADDRESS;
       const amountIn = parseUnits(amountInput, inDecimals);
       if (amountIn <= 0n) {
         throw new Error('Enter an amount greater than 0.');
       }
 
-      const data = encodeApprove(curveAddr, amountIn);
+      const data = encodeApprove(info.curveAddr, amountIn);
       const hash = (await provider.request({
         method: 'eth_sendTransaction',
         params: [
@@ -212,11 +325,13 @@ export function CurveSwapPanel() {
         setErrorMsg('Approve transaction reverted.');
       } else {
         setAllowanceRaw(amountIn);
-        setStatusMsg(`Approved ${amountInput} ${baseForQuote ? meta.symbol : 'WETH'} for curve.`);
+        setStatusMsg(`Approved ${amountInput} ${baseForQuote ? info.baseSymbol : 'WETH'} for curve.`);
       }
     } catch (err) {
       const code = (err as { code?: number })?.code;
-      setErrorMsg(code === 4001 ? 'Approval canceled in wallet.' : err instanceof Error ? err.message : 'Approval failed.');
+      setErrorMsg(
+        code === 4001 ? 'Approval canceled in wallet.' : err instanceof Error ? err.message : 'Approval failed.',
+      );
     } finally {
       setBusy(false);
     }
@@ -233,13 +348,13 @@ export function CurveSwapPanel() {
     }
     setBusy(true);
     try {
-      const curveAddr = assertAddress(curveInput, 'Curve address');
-      const meta = baseTokenAddr
-        ? { baseAddr: baseTokenAddr, decimals: baseDecimals, symbol: baseSymbol }
-        : await loadCurveMetadata(curveAddr);
+      const info = curveInfo ?? (await verifyCurve(curveInput));
+      if (!info) {
+        throw new Error(NOT_A_CURVE_MSG);
+      }
 
       const baseForQuote = side === 'sell';
-      const inDecimals = baseForQuote ? meta.decimals : 18;
+      const inDecimals = baseForQuote ? info.baseDecimals : 18;
       const amountIn = parseUnits(amountInput, inDecimals);
       if (amountIn <= 0n) {
         throw new Error('Enter an amount greater than 0.');
@@ -252,9 +367,13 @@ export function CurveSwapPanel() {
 
       let outRaw = quotedOutRaw;
       if (outRaw === null) {
-        const quoteHex = await ethCall(curveAddr, encodeCurveQuoteExactInput(amountIn, baseForQuote));
-        outRaw = decodeUint256(quoteHex);
-        setQuotedOutRaw(outRaw);
+        try {
+          const quoteHex = await ethCall(info.curveAddr, encodeCurveQuoteExactInput(amountIn, baseForQuote));
+          outRaw = decodeUint256(quoteHex);
+          setQuotedOutRaw(outRaw);
+        } catch {
+          throw new Error("Amount exceeds curve's remaining threshold or leaves dust — try a smaller amount.");
+        }
       }
 
       const minOut = (outRaw * BigInt(10000 - Math.round(bps))) / 10000n;
@@ -266,7 +385,7 @@ export function CurveSwapPanel() {
         params: [
           {
             from: address,
-            to: curveAddr,
+            to: info.curveAddr,
             data,
             value: '0x0' as `0x${string}`,
           },
@@ -283,12 +402,20 @@ export function CurveSwapPanel() {
         setErrorMsg('Swap transaction reverted. Confirm allowance, WETH balance, and slippage tolerance.');
       } else {
         setStatusMsg(
-          `Swap confirmed! (${side === 'buy' ? `WETH → ${meta.symbol}` : `${meta.symbol} → WETH`})`,
+          `Swap confirmed! (${side === 'buy' ? `WETH → ${info.baseSymbol}` : `${info.baseSymbol} → WETH`})`,
         );
+        void verifyCurve(info.curveAddr);
       }
     } catch (err) {
       const code = (err as { code?: number })?.code;
-      setErrorMsg(code === 4001 ? 'Swap canceled in wallet.' : err instanceof Error ? err.message : 'Swap failed.');
+      const rawMsg = err instanceof Error ? err.message : '';
+      setErrorMsg(
+        code === 4001
+          ? 'Swap canceled in wallet.'
+          : isRevertLike(rawMsg)
+            ? "Amount exceeds curve's remaining threshold or leaves dust — try a smaller amount."
+            : rawMsg || 'Swap failed.',
+      );
     } finally {
       setBusy(false);
     }
@@ -338,21 +465,104 @@ export function CurveSwapPanel() {
         </button>
       ) : null}
 
-      <label className="block space-y-1">
-        <span className="text-[11px] font-medium text-graphite-600">Curve Contract Address</span>
-        <input
-          type="text"
-          value={curveInput}
-          onChange={(e) => {
-            setCurveInput(e.target.value);
-            setBaseTokenAddr(null);
-            setQuotedOutRaw(null);
-            setAllowanceRaw(null);
-          }}
-          placeholder="0x... (pre-filled after Create Token)"
-          className="w-full rounded-lg border border-graphite-100 bg-canvas px-2.5 py-2 font-mono text-[11px] text-graphite-900 focus:border-accent-600 focus:outline-none"
-        />
-      </label>
+      <div className="space-y-2">
+        {savedCurves.length > 0 && (
+          <label className="block space-y-1">
+            <span className="text-[11px] font-medium text-graphite-600">Saved Tokens / Curves</span>
+            <select
+              value={savedCurves.some((c) => c.curveAddress.toLowerCase() === curveInput.trim().toLowerCase()) ? curveInput.trim() : ''}
+              onChange={(e) => {
+                if (e.target.value) {
+                  setCurveInput(e.target.value);
+                  setQuotedOutRaw(null);
+                  setAllowanceRaw(null);
+                  setErrorMsg(null);
+                  setStatusMsg(null);
+                }
+              }}
+              className="w-full rounded-lg border border-graphite-100 bg-canvas px-2.5 py-2 font-mono text-[11px] text-graphite-900 focus:border-accent-600 focus:outline-none"
+            >
+              <option value="">Choose a saved curve or paste below…</option>
+              {savedCurves.map((c) => (
+                <option key={c.curveAddress} value={c.curveAddress}>
+                  {c.symbol} — {shortAddress(c.curveAddress)}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <label className="block space-y-1">
+          <span className="text-[11px] font-medium text-graphite-600">Curve Contract Address</span>
+          <input
+            type="text"
+            value={curveInput}
+            onChange={(e) => {
+              setCurveInput(e.target.value);
+              setQuotedOutRaw(null);
+              setAllowanceRaw(null);
+              setErrorMsg(null);
+              setStatusMsg(null);
+            }}
+            placeholder="0x... (pre-filled after Create Token)"
+            className="w-full rounded-lg border border-graphite-100 bg-canvas px-2.5 py-2 font-mono text-[11px] text-graphite-900 focus:border-accent-600 focus:outline-none"
+          />
+        </label>
+
+        {checkingCurve && (
+          <p className="text-[11px] text-graphite-500">Verifying bonding curve contract on GIWA Sepolia...</p>
+        )}
+
+        {curveCheckError && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
+            {curveCheckError}
+          </div>
+        )}
+
+        {curveInfo && (
+          <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 text-[11px] text-graphite-800">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 font-medium text-emerald-800">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                Status: {curveStatusLabel(curveInfo.status)} ({curveInfo.status})
+              </span>
+              <a
+                href={getExplorerAddressUrl(curveInfo.baseToken)}
+                target="_blank"
+                rel="noreferrer"
+                className="font-mono text-[10px] text-accent-600 hover:underline"
+              >
+                {curveInfo.baseSymbol}: {shortAddress(curveInfo.baseToken)}
+              </a>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
+              <span>
+                Reserve / Threshold:{' '}
+                <strong>
+                  {formatUnits(curveInfo.quoteReserve, 18, 10)} /{' '}
+                  {formatUnits(curveInfo.migrationQuoteThreshold, 18, 10)} WETH
+                </strong>
+              </span>
+              {side === 'buy' && curveInfo.status === 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const safeAmt = computeSafeTestBuyAmount(
+                      curveInfo.quoteReserve,
+                      curveInfo.migrationQuoteThreshold,
+                    );
+                    setAmountInput(safeAmt);
+                    setQuotedOutRaw(null);
+                    setErrorMsg(null);
+                  }}
+                  className="rounded border border-emerald-300 bg-white px-2 py-0.5 font-sans text-[10px] font-medium text-emerald-800 hover:bg-emerald-100"
+                >
+                  Use safe buy (~10%)
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
 
       <div className="grid grid-cols-2 rounded-lg bg-canvas p-1 font-medium">
         <button
@@ -381,9 +591,7 @@ export function CurveSwapPanel() {
 
       <div className="grid grid-cols-2 gap-2">
         <label className="space-y-1">
-          <span className="text-[11px] text-graphite-500">
-            Amount ({side === 'buy' ? 'WETH' : baseSymbol})
-          </span>
+          <span className="text-[11px] text-graphite-500">Amount ({side === 'buy' ? 'WETH' : baseSymbol})</span>
           <input
             type="text"
             value={amountInput}
@@ -408,7 +616,7 @@ export function CurveSwapPanel() {
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
-          disabled={busy || !curveInput.trim()}
+          disabled={busy || !curveInfo}
           onClick={() => void handleQuote()}
           className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-graphite-100 bg-canvas px-2.5 py-2 font-medium text-graphite-800 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
         >
@@ -418,7 +626,7 @@ export function CurveSwapPanel() {
         {needsApproval && (
           <button
             type="button"
-            disabled={busy || !address || !isOnGiwaSepolia}
+            disabled={busy || !address || !isOnGiwaSepolia || !curveInfo}
             onClick={() => void handleApprove()}
             className="flex-1 rounded-lg bg-amber-600 px-2.5 py-2 font-medium text-white hover:bg-amber-500 disabled:opacity-50"
           >
@@ -427,7 +635,7 @@ export function CurveSwapPanel() {
         )}
         <button
           type="button"
-          disabled={busy || !address || !isOnGiwaSepolia || !curveInput.trim()}
+          disabled={busy || !address || !isOnGiwaSepolia || !curveInfo}
           onClick={() => void handleSwap()}
           className="flex-1 rounded-lg bg-accent-600 px-2.5 py-2 font-medium text-white hover:bg-accent-500 disabled:bg-graphite-300"
         >
@@ -457,7 +665,11 @@ export function CurveSwapPanel() {
         <div className="font-mono text-[10px] text-graphite-500">WETH: {shortAddress(GIWA_WETH_ADDRESS)}</div>
       </div>
 
-      {statusMsg && <p className="rounded-lg border border-accent-100 bg-accent-50 p-2 text-[11px] text-graphite-700">{statusMsg}</p>}
+      {statusMsg && (
+        <p className="rounded-lg border border-accent-100 bg-accent-50 p-2 text-[11px] text-graphite-700">
+          {statusMsg}
+        </p>
+      )}
       {errorMsg && <p className="rounded-lg border border-red-200 bg-red-50 p-2 text-[11px] text-red-800">{errorMsg}</p>}
       {txHash && (
         <a

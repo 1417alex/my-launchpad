@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   Activity,
+  ArrowLeftRight,
   Bookmark,
   BookOpen,
   Briefcase,
@@ -39,6 +40,7 @@ const NAV_ITEMS = [
   { href: '/', label: 'Discover', icon: Compass },
   { href: '/lifecycle', label: 'Lifecycle Terminal', icon: Activity },
   { href: '/create', label: 'Create Token', icon: PlusCircle },
+  { href: '/swap', label: 'Swap', icon: ArrowLeftRight },
   { href: '/policy', label: '6.5 WETH Policy', icon: Scale },
   { href: '/saved', label: 'Saved Tokens', icon: Bookmark },
   { href: '/portfolio', label: 'Portfolio', icon: Wallet },

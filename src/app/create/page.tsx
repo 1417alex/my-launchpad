@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { CheckCircle2, Circle, ExternalLink, ShieldAlert } from 'lucide-react';
+import { CheckCircle2, Circle, Copy, ExternalLink, ShieldAlert } from 'lucide-react';
 import { ImageUploader } from '@/components/ImageUploader';
 import { useLaunchpad } from '@/components/RoleProvider';
 import { useWallet } from '@/components/WalletProvider';
@@ -19,14 +19,65 @@ import { encodeCreateAmmoraV4Launch } from '@/lib/ammora-launch-encoder';
 import {
   LAST_CURVE_ADDRESS_STORAGE_KEY,
   LAST_TOKEN_ADDRESS_STORAGE_KEY,
+  decodeAddress,
+  decodeUint256,
+  encodeCurveRead,
+  ethCall,
 } from '@/lib/ammora-onchain-encoder';
+import { upsertSavedCurve } from '@/lib/launched-tokens';
 import { getEthereumProvider, shortAddress } from '@/lib/wallet';
 import type { MediaAssetMetadata } from '@/types/launchpad';
+
+const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 
 interface TransactionReceiptLite {
   status?: string;
   blockNumber?: string;
   logs?: ReadonlyArray<{ address?: string; topics?: ReadonlyArray<string>; data?: string }>;
+}
+
+interface VerifiedLaunchAddresses {
+  curveAddress: `0x${string}`;
+  tokenAddress: `0x${string}`;
+  status: number;
+  symbol: string;
+}
+
+function extractCandidateAddressesFromLogs(
+  logs: ReadonlyArray<{ address?: string; topics?: ReadonlyArray<string>; data?: string }>,
+  excludeLower: Set<string>,
+): `0x${string}`[] {
+  const seen = new Set<string>();
+  const out: `0x${string}`[] = [];
+
+  const pushIfNew = (addr: string) => {
+    const cleaned = addr.trim();
+    if (!/^0x[0-9a-fA-F]{40}$/.test(cleaned)) return;
+    const lower = cleaned.toLowerCase();
+    if (lower === ZERO_ADDRESS || excludeLower.has(lower) || seen.has(lower)) return;
+    seen.add(lower);
+    out.push(cleaned as `0x${string}`);
+  };
+
+  for (const log of logs) {
+    if (log.address) pushIfNew(log.address);
+    for (const topic of (log.topics ?? []).slice(1)) {
+      if (/^0x0{24}[0-9a-fA-F]{40}$/i.test(topic)) {
+        pushIfNew(`0x${topic.slice(26)}`);
+      }
+    }
+    const data = log.data ?? '';
+    if (data.startsWith('0x') && data.length >= 66) {
+      const body = data.slice(2);
+      for (let i = 0; i + 64 <= body.length; i += 64) {
+        const word = body.slice(i, i + 64);
+        if (/^0{24}[0-9a-fA-F]{40}$/i.test(word)) {
+          pushIfNew(`0x${word.slice(24)}`);
+        }
+      }
+    }
+  }
+  return out;
 }
 
 export default function CreateTokenPage() {
@@ -47,6 +98,8 @@ export default function CreateTokenPage() {
   const [launchStatus, setLaunchStatus] = useState<string | null>(null);
   const [launchError, setLaunchError] = useState<string | null>(null);
   const [pendingTxHash, setPendingTxHash] = useState<string | null>(null);
+  const [verifiedLaunch, setVerifiedLaunch] = useState<VerifiedLaunchAddresses | null>(null);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
   const [localConfigId, setLocalConfigId] = useState('');
 
   useEffect(() => {
@@ -87,6 +140,16 @@ export default function CreateTokenPage() {
     ownerConfirmed &&
     !launchSubmitting;
 
+  async function handleCopy(label: string, value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(label);
+      setTimeout(() => setCopiedField(null), 1500);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
+
   async function handleOnChainLaunch() {
     if (!canLaunchOnChain || !uploadedMedia || !address) return;
     const provider = getEthereumProvider();
@@ -100,6 +163,7 @@ export default function CreateTokenPage() {
     setLaunchSubmitting(true);
     setLaunchError(null);
     setPendingTxHash(null);
+    setVerifiedLaunch(null);
     setLaunchStatus('Encoding createLaunch transaction and awaiting wallet confirmation...');
 
     try {
@@ -163,43 +227,65 @@ export default function CreateTokenPage() {
       }
 
       const blockNum = receipt.blockNumber ? Number.parseInt(receipt.blockNumber, 16) : null;
-      let savedNote = '';
-      try {
-        const factoryLower = toAddress.toLowerCase();
-        const foundAddresses: string[] = [];
-        for (const log of receipt.logs ?? []) {
-          if (log.address && /^0x[0-9a-fA-F]{40}$/.test(log.address) && log.address.toLowerCase() !== factoryLower) {
-            if (!foundAddresses.some((a) => a.toLowerCase() === log.address?.toLowerCase())) {
-              foundAddresses.push(log.address);
-            }
-          }
-          for (const topic of (log.topics ?? []).slice(1)) {
-            if (/^0x0{24}[0-9a-fA-F]{40}$/i.test(topic)) {
-              const candidate = `0x${topic.slice(26)}`;
-              if (
-                candidate.toLowerCase() !== factoryLower &&
-                candidate.toLowerCase() !== address.toLowerCase() &&
-                candidate.toLowerCase() !== '0x0000000000000000000000000000000000000000' &&
-                !foundAddresses.some((a) => a.toLowerCase() === candidate.toLowerCase())
-              ) {
-                foundAddresses.push(candidate);
-              }
-            }
-          }
-        }
-        if (foundAddresses[0]) {
-          window.localStorage.setItem(LAST_CURVE_ADDRESS_STORAGE_KEY, foundAddresses[0]);
-          savedNote = ` Saved address ${shortAddress(foundAddresses[0])} for Swap & Liquidity.`;
-        }
-        if (foundAddresses[1]) {
-          window.localStorage.setItem(LAST_TOKEN_ADDRESS_STORAGE_KEY, foundAddresses[1]);
-        }
-      } catch {
-        // ignore log parsing/storage errors
-      }
       setLaunchStatus(
-        `Launch confirmed on GIWA Sepolia${blockNum ? ` in block #${blockNum}` : ''}! Token ${name.trim()} (${symbol.trim()}) launched under Config #${effectiveConfigId}.${savedNote}`,
+        `Launch confirmed on GIWA Sepolia${blockNum ? ` in block #${blockNum}` : ''}! Verifying deployed curve contract from receipt logs...`,
       );
+
+      // Probe every unique 20-byte address from receipt.logs for real ALCSegmentedPoolV4 curve contract
+      const exclude = new Set([
+        toAddress.toLowerCase(),
+        address.toLowerCase(),
+        AMMORA_DEPLOYMENT_PROFILE.feeVaultAddress.toLowerCase(),
+        AMMORA_DEPLOYMENT_PROFILE.registryAddress.toLowerCase(),
+      ]);
+      const candidates = extractCandidateAddressesFromLogs(receipt.logs ?? [], exclude);
+
+      let found: VerifiedLaunchAddresses | null = null;
+      for (const candidate of candidates) {
+        try {
+          const [statusHex, baseTokenHex] = await Promise.all([
+            ethCall(candidate, encodeCurveRead('status')),
+            ethCall(candidate, encodeCurveRead('baseToken')),
+          ]);
+          const status = Number(decodeUint256(statusHex));
+          const tokenAddress = decodeAddress(baseTokenHex);
+          if ((status === 1 || status === 2 || status === 3) && tokenAddress.toLowerCase() !== ZERO_ADDRESS) {
+            found = {
+              curveAddress: candidate,
+              tokenAddress,
+              status,
+              symbol: symbol.trim().toUpperCase(),
+            };
+            break;
+          }
+        } catch {
+          // not a curve contract, continue checking next candidate
+        }
+      }
+
+      if (found) {
+        try {
+          window.localStorage.setItem(LAST_CURVE_ADDRESS_STORAGE_KEY, found.curveAddress);
+          window.localStorage.setItem(LAST_TOKEN_ADDRESS_STORAGE_KEY, found.tokenAddress);
+        } catch {
+          // ignore storage errors
+        }
+        upsertSavedCurve({
+          curveAddress: found.curveAddress,
+          tokenAddress: found.tokenAddress,
+          symbol: found.symbol,
+          name: name.trim(),
+          status: found.status,
+        });
+        setVerifiedLaunch(found);
+        setLaunchStatus(
+          `Launch confirmed on GIWA Sepolia${blockNum ? ` in block #${blockNum}` : ''}! Verified curve and token addresses saved for Swap & Liquidity.`,
+        );
+      } else {
+        setLaunchStatus(
+          `Launch confirmed on GIWA Sepolia${blockNum ? ` in block #${blockNum}` : ''}! Open the explorer link below to inspect the deployed curve address and paste it on /swap.`,
+        );
+      }
     } catch (err) {
       setLaunchStatus(null);
       const code = (err as { code?: number })?.code;
@@ -558,6 +644,69 @@ export default function CreateTokenPage() {
             {launchStatus && (
               <div className="rounded-lg border border-accent-100 bg-accent-50 p-3 text-xs text-graphite-700">
                 {launchStatus}
+              </div>
+            )}
+
+            {verifiedLaunch && (
+              <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3.5 text-xs text-graphite-800">
+                <div className="flex items-center gap-1.5 font-semibold text-emerald-800">
+                  <CheckCircle2 className="h-4 w-4" />
+                  Verified On-Chain Addresses ({verifiedLaunch.symbol})
+                </div>
+                <div className="space-y-1.5 font-mono text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-white px-2.5 py-1.5">
+                    <span className="text-graphite-500">Token:</span>
+                    <span className="break-all text-graphite-900">{verifiedLaunch.tokenAddress}</span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy('token', verifiedLaunch.tokenAddress)}
+                        className="inline-flex items-center gap-1 font-sans text-[11px] font-medium text-graphite-700 hover:text-accent-600"
+                      >
+                        <Copy className="h-3 w-3" />
+                        {copiedField === 'token' ? 'Copied' : 'Copy'}
+                      </button>
+                      <a
+                        href={getExplorerAddressUrl(verifiedLaunch.tokenAddress)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 font-sans text-[11px] font-medium text-accent-600 hover:underline"
+                      >
+                        Explorer <ExternalLink className="h-3 w-3" />
+                      </a>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-white px-2.5 py-1.5">
+                    <span className="text-graphite-500">Curve:</span>
+                    <span className="break-all text-graphite-900">{verifiedLaunch.curveAddress}</span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy('curve', verifiedLaunch.curveAddress)}
+                        className="inline-flex items-center gap-1 font-sans text-[11px] font-medium text-graphite-700 hover:text-accent-600"
+                      >
+                        <Copy className="h-3 w-3" />
+                        {copiedField === 'curve' ? 'Copied' : 'Copy'}
+                      </button>
+                      <a
+                        href={getExplorerAddressUrl(verifiedLaunch.curveAddress)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 font-sans text-[11px] font-medium text-accent-600 hover:underline"
+                      >
+                        Explorer <ExternalLink className="h-3 w-3" />
+                      </a>
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-3 pt-1 font-medium text-accent-600">
+                  <Link href="/swap" className="hover:underline">
+                    Open in Swap →
+                  </Link>
+                  <Link href="/liquidity" className="hover:underline">
+                    Open in Liquidity →
+                  </Link>
+                </div>
               </div>
             )}
 
