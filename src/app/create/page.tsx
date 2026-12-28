@@ -15,8 +15,14 @@ import {
   isBlockedLaunchConfigId,
   isOnChainLaunchConfigured,
 } from '@/config/chain';
-import { shortAddress } from '@/lib/wallet';
+import { encodeCreateAmmoraV4Launch } from '@/lib/ammora-launch-encoder';
+import { getEthereumProvider, shortAddress } from '@/lib/wallet';
 import type { MediaAssetMetadata } from '@/types/launchpad';
+
+interface TransactionReceiptLite {
+  status?: string;
+  blockNumber?: string;
+}
 
 export default function CreateTokenPage() {
   const { proposal } = useLaunchpad();
@@ -25,14 +31,16 @@ export default function CreateTokenPage() {
   const [name, setName] = useState('');
   const [symbol, setSymbol] = useState('');
   const [description, setDescription] = useState('');
-  const [decimals, setDecimals] = useState(18);
+  const [decimals, setDecimals] = useState(9);
   const [totalSupply, setTotalSupply] = useState('1000000');
   const [externalUrl, setExternalUrl] = useState('');
   const [uploadedMedia, setUploadedMedia] = useState<MediaAssetMetadata | null>(null);
   const [submittedNotice, setSubmittedNotice] = useState<string | null>(null);
 
   const [ownerConfirmed, setOwnerConfirmed] = useState(false);
+  const [launchSubmitting, setLaunchSubmitting] = useState(false);
   const [launchStatus, setLaunchStatus] = useState<string | null>(null);
+  const [launchError, setLaunchError] = useState<string | null>(null);
   const [pendingTxHash, setPendingTxHash] = useState<string | null>(null);
   const [localConfigId, setLocalConfigId] = useState('');
 
@@ -63,17 +71,101 @@ export default function CreateTokenPage() {
   const imageReady = Boolean(uploadedMedia?.imageUrl);
   const metadataReady = Boolean(uploadedMedia?.metadataUrl);
   const formReady = Boolean(name.trim() && symbol.trim());
+  const decimalsValid = Number.isInteger(decimals) && decimals >= 6 && decimals <= 9;
   const canLaunchOnChain =
-    walletReady && imageReady && metadataReady && launchConfigured && formReady && ownerConfirmed;
+    walletReady &&
+    imageReady &&
+    metadataReady &&
+    launchConfigured &&
+    formReady &&
+    decimalsValid &&
+    ownerConfirmed &&
+    !launchSubmitting;
 
   async function handleOnChainLaunch() {
-    if (!canLaunchOnChain || !uploadedMedia) return;
-    setLaunchStatus(
-      `Ready to encode create-launch against LaunchFactory ${shortAddress(
-        AMMORA_DEPLOYMENT_PROFILE.launchFactoryAddress,
-      )} for Config #${effectiveConfigId} (${configSource ?? 'unset'}). Exact LaunchFactory ABI encoding from @ammora-protocol/sdk 0.4.3 is required before signing live transactions — no transaction was broadcast.`,
-    );
+    if (!canLaunchOnChain || !uploadedMedia || !address) return;
+    const provider = getEthereumProvider();
+    if (!provider) {
+      setLaunchError(
+        'No browser wallet detected. Install MetaMask, Rabby, or Coinbase Wallet, or open this page inside your wallet browser.',
+      );
+      return;
+    }
+
+    setLaunchSubmitting(true);
+    setLaunchError(null);
     setPendingTxHash(null);
+    setLaunchStatus('Encoding createLaunch transaction and awaiting wallet confirmation...');
+
+    try {
+      const data = encodeCreateAmmoraV4Launch({
+        name,
+        symbol,
+        metadataURI: uploadedMedia.metadataUrl,
+        creatorMetadataURI: uploadedMedia.metadataUrl,
+        configId: BigInt(effectiveConfigId),
+        tokenDecimals: Number(decimals),
+      });
+
+      const txHash = (await provider.request({
+        method: 'eth_sendTransaction',
+        params: [
+          {
+            from: address,
+            to: AMMORA_DEPLOYMENT_PROFILE.launchFactoryAddress,
+            data,
+            value: '0x0',
+          },
+        ],
+      })) as `0x${string}`;
+
+      setPendingTxHash(txHash);
+      setLaunchStatus('Transaction broadcast on GIWA Sepolia. Waiting for confirmation receipt...');
+
+      let receipt: TransactionReceiptLite | null = null;
+      const maxAttempts = 60;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const res = (await provider.request({
+          method: 'eth_getTransactionReceipt',
+          params: [txHash],
+        })) as TransactionReceiptLite | null;
+        if (res && res.blockNumber) {
+          receipt = res;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+
+      if (!receipt) {
+        setLaunchStatus(
+          'Transaction is still pending on GIWA Sepolia. Track its status using the explorer link below.',
+        );
+        return;
+      }
+
+      if (receipt.status === '0x0') {
+        setLaunchStatus(null);
+        setLaunchError(
+          `Transaction reverted on GIWA Sepolia (status 0x0). Double-check Config #${effectiveConfigId} and decimals (${decimals}), then inspect the explorer link below.`,
+        );
+        return;
+      }
+
+      const blockNum = receipt.blockNumber ? Number.parseInt(receipt.blockNumber, 16) : null;
+      setLaunchStatus(
+        `Launch confirmed on GIWA Sepolia${blockNum ? ` in block #${blockNum}` : ''}! Token ${name.trim()} (${symbol.trim()}) launched under Config #${effectiveConfigId}.`,
+      );
+    } catch (err) {
+      setLaunchStatus(null);
+      const code = (err as { code?: number })?.code;
+      if (code === 4001) {
+        setLaunchError('Transaction canceled in your wallet. No transaction was broadcast.');
+      } else {
+        setLaunchError(err instanceof Error ? err.message : 'Failed to submit createLaunch transaction.');
+      }
+    } finally {
+      setLaunchSubmitting(false);
+    }
   }
 
   return (
@@ -81,8 +173,8 @@ export default function CreateTokenPage() {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-graphite-900">Create Token (Guided Flow)</h1>
         <p className="mt-1 text-sm text-graphite-500">
-          Upload and verify your token image first, then persist separate token JSON metadata referencing that exact
-          image before any on-chain launch step.
+          Upload and verify your token image first, persist separate token JSON metadata, then launch directly from
+          your connected browser wallet on GIWA Sepolia.
         </p>
       </div>
 
@@ -134,14 +226,15 @@ export default function CreateTokenPage() {
                 />
               </label>
               <label className="space-y-1.5 text-xs">
-                <span className="font-medium text-graphite-700">Decimals</span>
+                <span className="font-medium text-graphite-700">Decimals (6–9 required)</span>
                 <select
                   value={decimals}
                   onChange={(e) => setDecimals(Number(e.target.value))}
                   className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2 text-graphite-900 focus:border-accent-600 focus:outline-none"
                 >
-                  <option value={18}>18 (standard)</option>
-                  <option value={9}>9</option>
+                  <option value={9}>9 (matches Config #288)</option>
+                  <option value={8}>8</option>
+                  <option value={7}>7</option>
                   <option value={6}>6</option>
                 </select>
               </label>
@@ -184,7 +277,7 @@ export default function CreateTokenPage() {
                 onClick={() =>
                   setSubmittedNotice(
                     uploadedMedia
-                      ? 'Draft ready in DEMO preview. Complete the On-Chain Launch checklist below when your Config ID is registered.'
+                      ? 'Draft ready in DEMO preview. Complete the On-Chain Launch checklist below to sign and deploy.'
                       : 'Upload and verify a token image first so the separate token JSON metadata can reference it.',
                   )
                 }
@@ -201,13 +294,13 @@ export default function CreateTokenPage() {
             )}
           </div>
 
-          {/* Stage 2: Gated On-Chain Launch (GIWA Sepolia 91342) */}
+          {/* Stage 2: Live Browser-Wallet On-Chain Launch (GIWA Sepolia 91342) */}
           <section className="space-y-4 rounded-xl border border-graphite-100 bg-surface p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-semibold text-graphite-900">2. On-Chain Launch (GIWA Sepolia)</h2>
                 <p className="text-xs text-graphite-500">
-                  Pre-flight safety checklist before requesting a real wallet signature on chain 91342.
+                  Pre-flight safety checklist — once ready, click once to sign and broadcast via your browser wallet.
                 </p>
               </div>
               <span className="rounded-full bg-canvas px-2.5 py-0.5 text-[11px] font-medium text-graphite-700">
@@ -390,8 +483,8 @@ export default function CreateTokenPage() {
                 </strong>
                 <span className="block font-mono text-[11px]">
                   Network: GIWA Sepolia (91342) · Config: {effectiveConfigId ? `#${effectiveConfigId}` : '—'} · Token:{' '}
-                  {name || '—'} ({symbol || '—'}) · Supply: {totalSupply || '—'} ({decimals} dec) · Target:{' '}
-                  {proposal.netQuoteReserveWeth} WETH
+                  {name || '—'} ({symbol || '—'}) · Supply: {totalSupply || '—'} ({decimals} dec) · Pool creation fee:
+                  0 ETH
                 </span>
                 <span className="block break-all font-mono text-[10px] text-graphite-500">
                   Image URI: {uploadedMedia?.imageUrl || 'Not uploaded'}
@@ -410,14 +503,22 @@ export default function CreateTokenPage() {
             >
               {configBlocked
                 ? 'On-Chain Launch Blocked (Config #6 Disallowed)'
-                : launchConfigured
-                  ? 'Launch Token on GIWA Sepolia'
-                  : 'On-Chain Launch Disabled (Missing Config ID)'}
+                : launchSubmitting
+                  ? 'Submitting createLaunch via Wallet...'
+                  : launchConfigured
+                    ? 'Launch Token on GIWA Sepolia'
+                    : 'On-Chain Launch Disabled (Missing Config ID)'}
             </button>
 
             {launchStatus && (
               <div className="rounded-lg border border-accent-100 bg-accent-50 p-3 text-xs text-graphite-700">
                 {launchStatus}
+              </div>
+            )}
+
+            {launchError && (
+              <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+                {launchError}
               </div>
             )}
 
