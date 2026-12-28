@@ -8,10 +8,13 @@ import { useLaunchpad } from '@/components/RoleProvider';
 import { useWallet } from '@/components/WalletProvider';
 import {
   AMMORA_DEPLOYMENT_PROFILE,
+  getExplorerAddressUrl,
   getExplorerTxUrl,
   getMissingDeploymentEnvVars,
+  isBlockedLaunchConfigId,
   isOnChainLaunchConfigured,
 } from '@/config/chain';
+import { shortAddress } from '@/lib/wallet';
 import type { MediaAssetMetadata } from '@/types/launchpad';
 
 export default function CreateTokenPage() {
@@ -32,19 +35,25 @@ export default function CreateTokenPage() {
   const [pendingTxHash, setPendingTxHash] = useState<string | null>(null);
 
   const missingEnvVars = getMissingDeploymentEnvVars();
-  const factoryConfigured = isOnChainLaunchConfigured();
+  const configBlocked = Boolean(
+    AMMORA_DEPLOYMENT_PROFILE.configId && isBlockedLaunchConfigId(AMMORA_DEPLOYMENT_PROFILE.configId),
+  );
+  const factoryReady = Boolean(AMMORA_DEPLOYMENT_PROFILE.launchFactoryAddress);
+  const launchConfigured = isOnChainLaunchConfigured();
 
   const walletReady = Boolean(address && isOnGiwaSepolia);
   const imageReady = Boolean(uploadedMedia?.imageUrl);
   const metadataReady = Boolean(uploadedMedia?.metadataUrl);
   const formReady = Boolean(name.trim() && symbol.trim());
   const canLaunchOnChain =
-    walletReady && imageReady && metadataReady && factoryConfigured && formReady && ownerConfirmed;
+    walletReady && imageReady && metadataReady && launchConfigured && formReady && ownerConfirmed;
 
   async function handleOnChainLaunch() {
     if (!canLaunchOnChain || !uploadedMedia) return;
     setLaunchStatus(
-      'Contract-call adapter ready: exact LaunchFactory ABI encoding from @ammora-protocol/sdk 0.4.3 is required before signing live transactions. No unverified transaction was broadcast.',
+      `Ready to encode create-launch against LaunchFactory ${shortAddress(
+        AMMORA_DEPLOYMENT_PROFILE.launchFactoryAddress,
+      )} for Config #${AMMORA_DEPLOYMENT_PROFILE.configId}. Exact LaunchFactory ABI encoding from @ammora-protocol/sdk 0.4.3 is required before signing live transactions — no transaction was broadcast.`,
     );
     setPendingTxHash(null);
   }
@@ -157,7 +166,7 @@ export default function CreateTokenPage() {
                 onClick={() =>
                   setSubmittedNotice(
                     uploadedMedia
-                      ? 'Draft ready in DEMO preview. Complete the On-Chain Launch checklist below when GIWA Sepolia contracts are configured.'
+                      ? 'Draft ready in DEMO preview. Complete the On-Chain Launch checklist below when your Config ID is registered.'
                       : 'Upload and verify a token image first so the separate token JSON metadata can reference it.',
                   )
                 }
@@ -184,7 +193,7 @@ export default function CreateTokenPage() {
                 </p>
               </div>
               <span className="rounded-full bg-canvas px-2.5 py-0.5 text-[11px] font-medium text-graphite-700">
-                Chain {AMMORA_DEPLOYMENT_PROFILE.chainId}
+                Chain {AMMORA_DEPLOYMENT_PROFILE.chainId} · auto-route
               </span>
             </div>
 
@@ -227,7 +236,7 @@ export default function CreateTokenPage() {
                 )}
                 <span className="text-graphite-800">
                   Token image uploaded & verified{' '}
-                  {uploadedMedia?.provider === 'cloudinary' ? '(Cloudinary HTTPS)' : uploadedMedia ? '(Local)' : ''}
+                  {uploadedMedia?.provider === 'cloudinary' ? '(Cloudinary HTTPS)' : uploadedMedia ? `(${uploadedMedia.provider})` : ''}
                 </span>
               </li>
 
@@ -240,30 +249,81 @@ export default function CreateTokenPage() {
                 <span className="text-graphite-800">Separate token JSON metadata saved</span>
               </li>
 
-              <li className="flex items-center gap-2 rounded-lg bg-canvas px-3 py-2">
-                {factoryConfigured ? (
-                  <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                ) : (
-                  <ShieldAlert className="h-4 w-4 text-amber-600" />
-                )}
-                <span className="text-graphite-800">
-                  Ammora LaunchFactory & Config ID configured
+              <li className="flex items-center justify-between gap-2 rounded-lg bg-canvas px-3 py-2">
+                <span className="flex items-center gap-2">
+                  {factoryReady ? (
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                  ) : (
+                    <ShieldAlert className="h-4 w-4 text-amber-600" />
+                  )}
+                  <span className="text-graphite-800">
+                    LaunchFactory configured (verified auto-route default)
+                  </span>
+                </span>
+                <a
+                  href={getExplorerAddressUrl(AMMORA_DEPLOYMENT_PROFILE.launchFactoryAddress)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 font-mono text-[11px] text-accent-600 hover:underline"
+                >
+                  {shortAddress(AMMORA_DEPLOYMENT_PROFILE.launchFactoryAddress)}
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              </li>
+
+              <li className="flex items-center justify-between gap-2 rounded-lg bg-canvas px-3 py-2">
+                <span className="flex items-center gap-2">
+                  {AMMORA_DEPLOYMENT_PROFILE.configId && !configBlocked ? (
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                  ) : (
+                    <ShieldAlert className="h-4 w-4 text-amber-600" />
+                  )}
+                  <span className="text-graphite-800">
+                    Launch Config ID selected{' '}
+                    {configBlocked ? '(Config #6 blocked for new launches)' : ''}
+                  </span>
+                </span>
+                <span className="font-mono text-[11px] text-graphite-600">
+                  {AMMORA_DEPLOYMENT_PROFILE.configId ? `#${AMMORA_DEPLOYMENT_PROFILE.configId}` : 'Missing'}
                 </span>
               </li>
             </ul>
 
-            {!factoryConfigured && (
+            <div className="rounded-lg border border-graphite-100 bg-canvas px-3 py-2 text-[11px] text-graphite-600">
+              Verified FeeVault:{' '}
+              <a
+                href={getExplorerAddressUrl(AMMORA_DEPLOYMENT_PROFILE.feeVaultAddress)}
+                target="_blank"
+                rel="noreferrer"
+                className="font-mono text-accent-600 hover:underline"
+              >
+                {AMMORA_DEPLOYMENT_PROFILE.feeVaultAddress}
+              </a>
+              <span className="block pt-0.5 text-graphite-500">
+                Safety note: <strong>Config #6</strong> is explicitly blocked for new launches in Ammora docs — register
+                your own Config ID under the 6.5 WETH policy before launching.
+              </span>
+            </div>
+
+            {configBlocked && (
+              <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+                <strong>Config #6 is blocked</strong> for new launches per Ammora documentation. Register a new Config
+                ID and update <code>NEXT_PUBLIC_AMMORA_CONFIG_ID</code> in Vercel.
+              </div>
+            )}
+
+            {missingEnvVars.length > 0 && (
               <div className="space-y-1.5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                <div className="font-semibold">Live deployment paused — missing Vercel Environment Variables:</div>
+                <div className="font-semibold">Still missing in Vercel Environment Variables:</div>
                 <ul className="list-disc pl-5 font-mono text-[11px]">
                   {missingEnvVars.map((v) => (
                     <li key={v}>{v}</li>
                   ))}
                 </ul>
                 <p className="pt-1 text-[11px] text-amber-800">
-                  Resolve your live Registry & LaunchFactory addresses via <code>npm run quickstart:verify</code> in{' '}
-                  <code>AmmoraLabs/ammora-examples</code>, register your Launch Config, and add those values in Vercel
-                  before deploying live.
+                  <code>LaunchFactory</code> and <code>FeeVault</code> are already pre-configured with verified GIWA
+                  Sepolia auto-route defaults. Supply your registered <code>NEXT_PUBLIC_AMMORA_CONFIG_ID</code> (and
+                  verified <code>configRegistry</code> via <code>npm run quickstart:verify</code>).
                 </p>
               </div>
             )}
@@ -298,7 +358,11 @@ export default function CreateTokenPage() {
               onClick={() => void handleOnChainLaunch()}
               className="w-full rounded-lg bg-accent-600 px-4 py-2.5 text-xs font-medium text-white transition hover:bg-accent-500 disabled:cursor-not-allowed disabled:bg-graphite-300"
             >
-              {factoryConfigured ? 'Launch Token on GIWA Sepolia' : 'On-Chain Launch Disabled (Missing Contract Env Vars)'}
+              {configBlocked
+                ? 'On-Chain Launch Blocked (Config #6 Disallowed)'
+                : launchConfigured
+                  ? 'Launch Token on GIWA Sepolia'
+                  : 'On-Chain Launch Disabled (Missing Config ID)'}
             </button>
 
             {launchStatus && (

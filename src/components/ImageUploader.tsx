@@ -2,7 +2,7 @@
 
 import React, { useRef, useState } from 'react';
 import { RefreshCw, Trash2, UploadCloud } from 'lucide-react';
-import type { MediaAssetMetadata } from '@/types/launchpad';
+import type { MediaAssetMetadata, StorageProviderKey } from '@/types/launchpad';
 
 interface Props {
   tokenName: string;
@@ -15,6 +15,13 @@ interface Props {
   onRemoved: () => void;
   uploadedMedia: MediaAssetMetadata | null;
 }
+
+const PROVIDER_SAVED_LABEL: Record<StorageProviderKey, string> = {
+  cloudinary: 'saved to Cloudinary',
+  pinata: 'saved to Pinata IPFS',
+  supabase: 'saved to Supabase Storage',
+  local_demo: 'saved locally (DEMO)',
+};
 
 export function ImageUploader({
   tokenName,
@@ -117,6 +124,8 @@ export function ImageUploader({
     onRemoved();
   }
 
+  const savedLabel = uploadedMedia ? PROVIDER_SAVED_LABEL[uploadedMedia.provider] || 'saved' : '';
+
   return (
     <div className="space-y-3">
       <div
@@ -156,7 +165,7 @@ export function ImageUploader({
             />
             <div className="min-w-0 flex-1 space-y-1">
               <div className="text-xs font-semibold text-graphite-900">
-                {uploadedMedia ? `${uploadedMedia.imageFilename} saved locally` : 'Uploading image…'}
+                {uploadedMedia ? `${uploadedMedia.imageFilename} ${savedLabel}` : 'Uploading image…'}
               </div>
               {uploadedMedia && (
                 <div className="text-[11px] text-graphite-500">
@@ -171,6 +180,9 @@ export function ImageUploader({
                     {uploadedMedia.metadataFilename}
                   </a>
                 </div>
+              )}
+              {uploadedMedia?.metadataNote && (
+                <div className="text-[10px] text-graphite-500">{uploadedMedia.metadataNote}</div>
               )}
               <div className="flex flex-wrap gap-2 pt-1">
                 <button
@@ -233,7 +245,7 @@ export function ImageUploader({
             <button
               type="button"
               onClick={() => startUpload(lastFile)}
-              className="inline-flex shrink-0 items-center gap-1 rounded bg-white px-2 py-1 font-medium text-red-700 border border-red-200"
+              className="inline-flex shrink-0 items-center gap-1 rounded border border-red-200 bg-white px-2 py-1 font-medium text-red-700"
             >
               <RefreshCw className="h-3 w-3" />
               Retry

@@ -10,12 +10,22 @@ export const GIWA_SEPOLIA_PUBLIC_RPC_URL = 'https://sepolia-rpc.giwa.io';
 export const GIWA_SEPOLIA_EXPLORER_URL = 'https://sepolia-explorer.giwa.io';
 
 /**
- * GIWA Sepolia Testnet (Chain ID 91342) profile.
- * Official Ammora Registry / LaunchFactory addresses are NOT published in
- * indexed docs snippets and are NOT invented here. Supply verified addresses
- * via `.env.local` or Vercel Environment Variables after running
- * `npm run quickstart:verify` in `AmmoraLabs/ammora-examples`.
+ * Verified official GIWA Sepolia auto-route contract defaults from
+ * https://docs.ammora.org/guides/fee-sharing (SDK 0.4.3).
+ * Both can be overridden via NEXT_PUBLIC_AMMORA_* environment variables.
+ *
+ * NOTE: `configRegistry` address is NOT hardcoded because it was not returned
+ * verbatim in docs.ammora.org search snippets; supply via
+ * NEXT_PUBLIC_AMMORA_REGISTRY_ADDRESS after running `npm run quickstart:verify`.
  */
+export const AMMORA_GIWA_LAUNCH_FACTORY_DEFAULT = '0x35353a2Dab7426EcCAe6f5FB267702a542ab68fA';
+export const AMMORA_GIWA_FEE_VAULT_DEFAULT = '0x414Be4a093fDFd7292dCa95C4D6fdD3905Ee6800';
+
+/**
+ * Blocked Config IDs per docs.ammora.org new-launch safety guidance.
+ */
+export const BLOCKED_NEW_LAUNCH_CONFIG_IDS = new Set(['6']);
+
 export const giwaSepolia = defineChain({
   id: GIWA_SEPOLIA_CHAIN_ID,
   name: 'GIWA Sepolia',
@@ -51,15 +61,25 @@ export const AMMORA_DEPLOYMENT_PROFILE = {
   quoteAssetDecimals: 18,
   sendEnabled: process.env.AMMORA_SEND === '1',
   registryAddress: (process.env.NEXT_PUBLIC_AMMORA_REGISTRY_ADDRESS || '').trim(),
-  launchFactoryAddress: (process.env.NEXT_PUBLIC_AMMORA_LAUNCH_FACTORY_ADDRESS || '').trim(),
+  launchFactoryAddress: (
+    process.env.NEXT_PUBLIC_AMMORA_LAUNCH_FACTORY_ADDRESS || AMMORA_GIWA_LAUNCH_FACTORY_DEFAULT
+  ).trim(),
+  feeVaultAddress: (
+    process.env.NEXT_PUBLIC_AMMORA_FEE_VAULT_ADDRESS || AMMORA_GIWA_FEE_VAULT_DEFAULT
+  ).trim(),
   configId: (process.env.NEXT_PUBLIC_AMMORA_CONFIG_ID || '').trim(),
 } as const;
 
+export function isBlockedLaunchConfigId(configId: string): boolean {
+  return BLOCKED_NEW_LAUNCH_CONFIG_IDS.has(configId.trim());
+}
+
+/**
+ * Returns only the environment variables that still lack a verified value.
+ * LaunchFactory and FeeVault already have verified auto-route defaults built in.
+ */
 export function getMissingDeploymentEnvVars(): string[] {
   const missing: string[] = [];
-  if (!AMMORA_DEPLOYMENT_PROFILE.launchFactoryAddress) {
-    missing.push('NEXT_PUBLIC_AMMORA_LAUNCH_FACTORY_ADDRESS');
-  }
   if (!AMMORA_DEPLOYMENT_PROFILE.configId) {
     missing.push('NEXT_PUBLIC_AMMORA_CONFIG_ID');
   }
@@ -72,7 +92,8 @@ export function getMissingDeploymentEnvVars(): string[] {
 export function isOnChainLaunchConfigured(): boolean {
   return Boolean(
     AMMORA_DEPLOYMENT_PROFILE.launchFactoryAddress &&
-      AMMORA_DEPLOYMENT_PROFILE.configId,
+      AMMORA_DEPLOYMENT_PROFILE.configId &&
+      !isBlockedLaunchConfigId(AMMORA_DEPLOYMENT_PROFILE.configId),
   );
 }
 
