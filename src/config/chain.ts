@@ -10,21 +10,31 @@ export const GIWA_SEPOLIA_PUBLIC_RPC_URL = 'https://sepolia-rpc.giwa.io';
 export const GIWA_SEPOLIA_EXPLORER_URL = 'https://sepolia-explorer.giwa.io';
 
 /**
- * Verified official GIWA Sepolia auto-route contract defaults from
- * https://docs.ammora.org/guides/fee-sharing (SDK 0.4.3).
- * Both can be overridden via NEXT_PUBLIC_AMMORA_* environment variables.
- *
- * NOTE: `configRegistry` address is NOT hardcoded because it was not returned
- * verbatim in docs.ammora.org search snippets; supply via
- * NEXT_PUBLIC_AMMORA_REGISTRY_ADDRESS after running `npm run quickstart:verify`.
+ * Verified official GIWA Sepolia auto-route contract defaults
+ * (`v4-auto-route-20260917`, verified via `npm run quickstart:verify` at block 45130398
+ * and https://docs.ammora.org/guides/fee-sharing).
+ * All remain overridable via NEXT_PUBLIC_AMMORA_* environment variables.
  */
 export const AMMORA_GIWA_LAUNCH_FACTORY_DEFAULT = '0x35353a2Dab7426EcCAe6f5FB267702a542ab68fA';
 export const AMMORA_GIWA_FEE_VAULT_DEFAULT = '0x414Be4a093fDFd7292dCa95C4D6fdD3905Ee6800';
+export const AMMORA_GIWA_CONFIG_REGISTRY_DEFAULT = '0x6d043014972b87406C4757a5f2d655A24e0b0aF9';
+
+/**
+ * Verified reference implementation addresses from `quickstart:verify` (block 45130398).
+ */
+export const AMMORA_GIWA_TOKEN_IMPL_DEFAULT = '0xdc578698C39E874eE5df1e12FD68F9ad38A4b4CA';
+export const AMMORA_GIWA_CURVE_IMPL_DEFAULT = '0x014133029714f185D976549Dd4Ea2d6Aca9EC031';
 
 /**
  * Blocked Config IDs per docs.ammora.org new-launch safety guidance.
  */
 export const BLOCKED_NEW_LAUNCH_CONFIG_IDS = new Set(['6']);
+
+/**
+ * Local browser storage key holding a wallet-registered Config ID
+ * confirmed on GIWA Sepolia directly via MetaMask / Rabby.
+ */
+export const REGISTERED_CONFIG_ID_STORAGE_KEY = 'my_launchpad_registered_config_id';
 
 export const giwaSepolia = defineChain({
   id: GIWA_SEPOLIA_CHAIN_ID,
@@ -60,13 +70,17 @@ export const AMMORA_DEPLOYMENT_PROFILE = {
   quoteAssetSymbol: 'WETH',
   quoteAssetDecimals: 18,
   sendEnabled: process.env.AMMORA_SEND === '1',
-  registryAddress: (process.env.NEXT_PUBLIC_AMMORA_REGISTRY_ADDRESS || '').trim(),
+  registryAddress: (
+    process.env.NEXT_PUBLIC_AMMORA_REGISTRY_ADDRESS || AMMORA_GIWA_CONFIG_REGISTRY_DEFAULT
+  ).trim(),
   launchFactoryAddress: (
     process.env.NEXT_PUBLIC_AMMORA_LAUNCH_FACTORY_ADDRESS || AMMORA_GIWA_LAUNCH_FACTORY_DEFAULT
   ).trim(),
   feeVaultAddress: (
     process.env.NEXT_PUBLIC_AMMORA_FEE_VAULT_ADDRESS || AMMORA_GIWA_FEE_VAULT_DEFAULT
   ).trim(),
+  tokenImplAddress: AMMORA_GIWA_TOKEN_IMPL_DEFAULT,
+  curveImplAddress: AMMORA_GIWA_CURVE_IMPL_DEFAULT,
   configId: (process.env.NEXT_PUBLIC_AMMORA_CONFIG_ID || '').trim(),
 } as const;
 
@@ -76,24 +90,24 @@ export function isBlockedLaunchConfigId(configId: string): boolean {
 
 /**
  * Returns only the environment variables that still lack a verified value.
- * LaunchFactory and FeeVault already have verified auto-route defaults built in.
+ * LaunchFactory, FeeVault, and ConfigRegistry all have verified GIWA Sepolia
+ * auto-route defaults built in.
  */
-export function getMissingDeploymentEnvVars(): string[] {
+export function getMissingDeploymentEnvVars(overrideConfigId?: string): string[] {
+  const effectiveConfigId = (overrideConfigId || AMMORA_DEPLOYMENT_PROFILE.configId).trim();
   const missing: string[] = [];
-  if (!AMMORA_DEPLOYMENT_PROFILE.configId) {
+  if (!effectiveConfigId) {
     missing.push('NEXT_PUBLIC_AMMORA_CONFIG_ID');
-  }
-  if (!AMMORA_DEPLOYMENT_PROFILE.registryAddress) {
-    missing.push('NEXT_PUBLIC_AMMORA_REGISTRY_ADDRESS');
   }
   return missing;
 }
 
-export function isOnChainLaunchConfigured(): boolean {
+export function isOnChainLaunchConfigured(overrideConfigId?: string): boolean {
+  const effectiveConfigId = (overrideConfigId || AMMORA_DEPLOYMENT_PROFILE.configId).trim();
   return Boolean(
     AMMORA_DEPLOYMENT_PROFILE.launchFactoryAddress &&
-      AMMORA_DEPLOYMENT_PROFILE.configId &&
-      !isBlockedLaunchConfigId(AMMORA_DEPLOYMENT_PROFILE.configId),
+      effectiveConfigId &&
+      !isBlockedLaunchConfigId(effectiveConfigId),
   );
 }
 

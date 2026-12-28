@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { CheckCircle2, Circle, ExternalLink, ShieldAlert } from 'lucide-react';
 import { ImageUploader } from '@/components/ImageUploader';
@@ -8,6 +8,7 @@ import { useLaunchpad } from '@/components/RoleProvider';
 import { useWallet } from '@/components/WalletProvider';
 import {
   AMMORA_DEPLOYMENT_PROFILE,
+  REGISTERED_CONFIG_ID_STORAGE_KEY,
   getExplorerAddressUrl,
   getExplorerTxUrl,
   getMissingDeploymentEnvVars,
@@ -33,13 +34,30 @@ export default function CreateTokenPage() {
   const [ownerConfirmed, setOwnerConfirmed] = useState(false);
   const [launchStatus, setLaunchStatus] = useState<string | null>(null);
   const [pendingTxHash, setPendingTxHash] = useState<string | null>(null);
+  const [localConfigId, setLocalConfigId] = useState('');
 
-  const missingEnvVars = getMissingDeploymentEnvVars();
-  const configBlocked = Boolean(
-    AMMORA_DEPLOYMENT_PROFILE.configId && isBlockedLaunchConfigId(AMMORA_DEPLOYMENT_PROFILE.configId),
-  );
+  useEffect(() => {
+    try {
+      const stored = window.localStorage.getItem(REGISTERED_CONFIG_ID_STORAGE_KEY);
+      if (stored && stored.trim()) {
+        setLocalConfigId(stored.trim());
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const effectiveConfigId = (localConfigId || AMMORA_DEPLOYMENT_PROFILE.configId).trim();
+  const configSource = localConfigId
+    ? 'browser wallet (localStorage)'
+    : AMMORA_DEPLOYMENT_PROFILE.configId
+      ? 'NEXT_PUBLIC_AMMORA_CONFIG_ID'
+      : null;
+
+  const missingEnvVars = getMissingDeploymentEnvVars(effectiveConfigId);
+  const configBlocked = Boolean(effectiveConfigId && isBlockedLaunchConfigId(effectiveConfigId));
   const factoryReady = Boolean(AMMORA_DEPLOYMENT_PROFILE.launchFactoryAddress);
-  const launchConfigured = isOnChainLaunchConfigured();
+  const launchConfigured = isOnChainLaunchConfigured(effectiveConfigId);
 
   const walletReady = Boolean(address && isOnGiwaSepolia);
   const imageReady = Boolean(uploadedMedia?.imageUrl);
@@ -53,7 +71,7 @@ export default function CreateTokenPage() {
     setLaunchStatus(
       `Ready to encode create-launch against LaunchFactory ${shortAddress(
         AMMORA_DEPLOYMENT_PROFILE.launchFactoryAddress,
-      )} for Config #${AMMORA_DEPLOYMENT_PROFILE.configId}. Exact LaunchFactory ABI encoding from @ammora-protocol/sdk 0.4.3 is required before signing live transactions — no transaction was broadcast.`,
+      )} for Config #${effectiveConfigId} (${configSource ?? 'unset'}). Exact LaunchFactory ABI encoding from @ammora-protocol/sdk 0.4.3 is required before signing live transactions — no transaction was broadcast.`,
     );
     setPendingTxHash(null);
   }
@@ -159,7 +177,7 @@ export default function CreateTokenPage() {
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-graphite-100 pt-4">
               <Link href="/policy" className="text-xs font-medium text-accent-600 hover:underline">
-                Review {proposal.netQuoteReserveWeth} WETH graduation policy →
+                Review {proposal.netQuoteReserveWeth} WETH policy &amp; register Config ID →
               </Link>
               <button
                 type="button"
@@ -273,57 +291,88 @@ export default function CreateTokenPage() {
 
               <li className="flex items-center justify-between gap-2 rounded-lg bg-canvas px-3 py-2">
                 <span className="flex items-center gap-2">
-                  {AMMORA_DEPLOYMENT_PROFILE.configId && !configBlocked ? (
+                  {effectiveConfigId && !configBlocked ? (
                     <CheckCircle2 className="h-4 w-4 text-emerald-600" />
                   ) : (
                     <ShieldAlert className="h-4 w-4 text-amber-600" />
                   )}
                   <span className="text-graphite-800">
                     Launch Config ID selected{' '}
-                    {configBlocked ? '(Config #6 blocked for new launches)' : ''}
+                    {configBlocked
+                      ? '(Config #6 blocked for new launches)'
+                      : configSource
+                        ? `via ${configSource}`
+                        : ''}
                   </span>
                 </span>
-                <span className="font-mono text-[11px] text-graphite-600">
-                  {AMMORA_DEPLOYMENT_PROFILE.configId ? `#${AMMORA_DEPLOYMENT_PROFILE.configId}` : 'Missing'}
-                </span>
+                {effectiveConfigId ? (
+                  <span className="font-mono text-[11px] text-graphite-600">#{effectiveConfigId}</span>
+                ) : (
+                  <Link href="/policy" className="font-medium text-accent-600 hover:underline">
+                    Register Config →
+                  </Link>
+                )}
               </li>
             </ul>
 
             <div className="rounded-lg border border-graphite-100 bg-canvas px-3 py-2 text-[11px] text-graphite-600">
-              Verified FeeVault:{' '}
+              Verified ConfigRegistry:{' '}
               <a
-                href={getExplorerAddressUrl(AMMORA_DEPLOYMENT_PROFILE.feeVaultAddress)}
+                href={getExplorerAddressUrl(AMMORA_DEPLOYMENT_PROFILE.registryAddress)}
                 target="_blank"
                 rel="noreferrer"
                 className="font-mono text-accent-600 hover:underline"
               >
-                {AMMORA_DEPLOYMENT_PROFILE.feeVaultAddress}
+                {AMMORA_DEPLOYMENT_PROFILE.registryAddress}
               </a>
+              <span className="block pt-0.5">
+                Verified FeeVault:{' '}
+                <a
+                  href={getExplorerAddressUrl(AMMORA_DEPLOYMENT_PROFILE.feeVaultAddress)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-mono text-accent-600 hover:underline"
+                >
+                  {AMMORA_DEPLOYMENT_PROFILE.feeVaultAddress}
+                </a>
+              </span>
               <span className="block pt-0.5 text-graphite-500">
                 Safety note: <strong>Config #6</strong> is explicitly blocked for new launches in Ammora docs — register
-                your own Config ID under the 6.5 WETH policy before launching.
+                your own Config ID on{' '}
+                <Link href="/policy" className="text-accent-600 hover:underline">
+                  /policy
+                </Link>{' '}
+                directly via your connected wallet before launching.
               </span>
             </div>
 
             {configBlocked && (
               <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
                 <strong>Config #6 is blocked</strong> for new launches per Ammora documentation. Register a new Config
-                ID and update <code>NEXT_PUBLIC_AMMORA_CONFIG_ID</code> in Vercel.
+                ID on{' '}
+                <Link href="/policy" className="font-semibold underline">
+                  /policy
+                </Link>{' '}
+                (saved to browser localStorage) or update <code>NEXT_PUBLIC_AMMORA_CONFIG_ID</code> in Vercel.
               </div>
             )}
 
             {missingEnvVars.length > 0 && (
               <div className="space-y-1.5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                <div className="font-semibold">Still missing in Vercel Environment Variables:</div>
+                <div className="font-semibold">Missing Launch Config ID:</div>
                 <ul className="list-disc pl-5 font-mono text-[11px]">
                   {missingEnvVars.map((v) => (
                     <li key={v}>{v}</li>
                   ))}
                 </ul>
                 <p className="pt-1 text-[11px] text-amber-800">
-                  <code>LaunchFactory</code> and <code>FeeVault</code> are already pre-configured with verified GIWA
-                  Sepolia auto-route defaults. Supply your registered <code>NEXT_PUBLIC_AMMORA_CONFIG_ID</code> (and
-                  verified <code>configRegistry</code> via <code>npm run quickstart:verify</code>).
+                  <code>LaunchFactory</code>, <code>FeeVault</code>, and <code>ConfigRegistry</code> are all
+                  pre-configured with verified GIWA Sepolia auto-route defaults. Register your own Config ID directly
+                  via your browser wallet on{' '}
+                  <Link href="/policy" className="font-semibold underline">
+                    /policy
+                  </Link>{' '}
+                  (stored locally as a fallback/override) or set <code>NEXT_PUBLIC_AMMORA_CONFIG_ID</code> in Vercel.
                 </p>
               </div>
             )}
@@ -340,8 +389,9 @@ export default function CreateTokenPage() {
                   Confirm exact launch parameters before requesting a wallet signature:
                 </strong>
                 <span className="block font-mono text-[11px]">
-                  Network: GIWA Sepolia (91342) · Token: {name || '—'} ({symbol || '—'}) · Supply: {totalSupply || '—'}{' '}
-                  ({decimals} dec) · Target: {proposal.netQuoteReserveWeth} WETH
+                  Network: GIWA Sepolia (91342) · Config: {effectiveConfigId ? `#${effectiveConfigId}` : '—'} · Token:{' '}
+                  {name || '—'} ({symbol || '—'}) · Supply: {totalSupply || '—'} ({decimals} dec) · Target:{' '}
+                  {proposal.netQuoteReserveWeth} WETH
                 </span>
                 <span className="block break-all font-mono text-[10px] text-graphite-500">
                   Image URI: {uploadedMedia?.imageUrl || 'Not uploaded'}
