@@ -1,0 +1,70 @@
+{
+  "project": "My Launchpad",
+  "stage": "Stage 1 local DEMO",
+  "generatedAt": "2026-12-28T00:00:00.000Z",
+  "environmentCheck": {
+    "vmNodeVersion": "v18.20.4",
+    "targetNodeVersion": "24.18.0",
+    "vmNpmVersion": "9.2.0",
+    "vmInternetAccess": false,
+    "npmInstallExecuted": false,
+    "packageLockGenerated": false,
+    "nextBuildExecuted": false,
+    "liveServerStarted": false,
+    "previewUrlAvailable": false,
+    "notes": "Outbound internet access was denied in the build VM, so npm install and next dev/build could not run here. Scripts/start-local.mjs syntax and --check mode were verified with local Node v18.20.4."
+  },
+  "commands": {
+    "startLocal": "npm run start:local",
+    "startLocalCheck": "node scripts/start-local.mjs --check",
+    "dev": "npm run dev",
+    "build": "npm run build",
+    "typecheck": "npm run typecheck",
+    "lint": "npm run lint"
+  },
+  "healthEndpoint": {
+    "path": "/api/health",
+    "checks": ["app", "database", "storage", "worker"],
+    "leaksSecrets": false
+  },
+  "dataPaths": {
+    "storeJson": ".local-data/store.json",
+    "mediaDir": ".local-data/media/",
+    "metadataDir": ".local-data/metadata/",
+    "workerHeartbeat": ".local-data/worker-heartbeat.json"
+  },
+  "chainProfile": {
+    "name": "GIWA Sepolia",
+    "chainId": 91342,
+    "generation": "auto-route",
+    "sdkVersion": "0.4.3",
+    "mathVersion": "0.3.0",
+    "viemVersion": "2.55.18",
+    "hardcodedContractAddresses": false
+  },
+  "demoVsLive": {
+    "discoveryFeed": "DEMO sample data",
+    "tokenDetailCharts": "TradingView Lightweight Charts preview with sample candles",
+    "tradePanel": "DEMO preview only (no broadcast)",
+    "scenarioSelector": "DEMO role preview only (cannot grant live authority)",
+    "imageUploadAndMetadata": "Real local file validation & durable disk persistence (.local-data/)",
+    "policyProposal6_5Weth": "Editable local draft (not registered on-chain)",
+    "storageAdapters": {
+      "local_demo": "Active locally",
+      "cloudinary": "Default remote adapter interface (Not connected until env vars set)",
+      "supabase": "Optional adapter interface (Not connected until env vars set)",
+      "pinata": "Optional adapter interface (Not connected until env vars set)"
+    },
+    "deploymentScreen": "Dry run & readiness checklist only (live deploy disabled in DEMO)"
+  },
+  "docsRecovery": {
+    "fetchedVerbatim": false,
+    "unavailableUrls": [
+      "https://docs.ammora.org/ai/permissions.md",
+      "https://docs.ammora.org/ai/launchpad-graduation-safety.md",
+      "https://docs.ammora.org/launchpad/README.md",
+      "https://docs.ammora.org/launchpad/start-local.mjs"
+    ],
+    "fallbackSource": "Public search snippets from docs.ammora.org (guides/launchpad, partner-quickstart, agent-launchpad, permissions, src-launch-team-readme) and GIWA Sepolia explorer/Quicknode."
+  }
+}
