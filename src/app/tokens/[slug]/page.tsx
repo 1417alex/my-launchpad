@@ -7,6 +7,7 @@ import { ArrowLeft, Bookmark, ExternalLink } from 'lucide-react';
 import { DEMO_TOKENS } from '@/lib/demo-data';
 import { LightweightChartPreview } from '@/components/LightweightChartPreview';
 import { useLaunchpad } from '@/components/RoleProvider';
+import { CurveSwapPanel } from '@/components/CurveSwapPanel';
 
 type ResearchTab = 'overview' | 'tokenomics' | 'lifecycle' | 'risks';
 
@@ -198,6 +199,8 @@ export default function TokenDetailPage() {
           </div>
         </div>
 
+        <div className="h-fit space-y-4">
+        <CurveSwapPanel />
         {/* Trade panel (strictly DEMO preview) */}
         <aside className="h-fit space-y-4 rounded-xl border border-graphite-100 bg-surface p-4">
           <div className="flex items-center justify-between">
@@ -279,6 +282,7 @@ export default function TokenDetailPage() {
             </p>
           )}
         </aside>
+        </div>
       </div>
     </div>
   );

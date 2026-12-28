@@ -16,12 +16,17 @@ import {
   isOnChainLaunchConfigured,
 } from '@/config/chain';
 import { encodeCreateAmmoraV4Launch } from '@/lib/ammora-launch-encoder';
+import {
+  LAST_CURVE_ADDRESS_STORAGE_KEY,
+  LAST_TOKEN_ADDRESS_STORAGE_KEY,
+} from '@/lib/ammora-onchain-encoder';
 import { getEthereumProvider, shortAddress } from '@/lib/wallet';
 import type { MediaAssetMetadata } from '@/types/launchpad';
 
 interface TransactionReceiptLite {
   status?: string;
   blockNumber?: string;
+  logs?: ReadonlyArray<{ address?: string; topics?: ReadonlyArray<string>; data?: string }>;
 }
 
 export default function CreateTokenPage() {
@@ -158,8 +163,42 @@ export default function CreateTokenPage() {
       }
 
       const blockNum = receipt.blockNumber ? Number.parseInt(receipt.blockNumber, 16) : null;
+      let savedNote = '';
+      try {
+        const factoryLower = toAddress.toLowerCase();
+        const foundAddresses: string[] = [];
+        for (const log of receipt.logs ?? []) {
+          if (log.address && /^0x[0-9a-fA-F]{40}$/.test(log.address) && log.address.toLowerCase() !== factoryLower) {
+            if (!foundAddresses.some((a) => a.toLowerCase() === log.address?.toLowerCase())) {
+              foundAddresses.push(log.address);
+            }
+          }
+          for (const topic of (log.topics ?? []).slice(1)) {
+            if (/^0x0{24}[0-9a-fA-F]{40}$/i.test(topic)) {
+              const candidate = `0x${topic.slice(26)}`;
+              if (
+                candidate.toLowerCase() !== factoryLower &&
+                candidate.toLowerCase() !== address.toLowerCase() &&
+                candidate.toLowerCase() !== '0x0000000000000000000000000000000000000000' &&
+                !foundAddresses.some((a) => a.toLowerCase() === candidate.toLowerCase())
+              ) {
+                foundAddresses.push(candidate);
+              }
+            }
+          }
+        }
+        if (foundAddresses[0]) {
+          window.localStorage.setItem(LAST_CURVE_ADDRESS_STORAGE_KEY, foundAddresses[0]);
+          savedNote = ` Saved address ${shortAddress(foundAddresses[0])} for Swap & Liquidity.`;
+        }
+        if (foundAddresses[1]) {
+          window.localStorage.setItem(LAST_TOKEN_ADDRESS_STORAGE_KEY, foundAddresses[1]);
+        }
+      } catch {
+        // ignore log parsing/storage errors
+      }
       setLaunchStatus(
-        `Launch confirmed on GIWA Sepolia${blockNum ? ` in block #${blockNum}` : ''}! Token ${name.trim()} (${symbol.trim()}) launched under Config #${effectiveConfigId}.`,
+        `Launch confirmed on GIWA Sepolia${blockNum ? ` in block #${blockNum}` : ''}! Token ${name.trim()} (${symbol.trim()}) launched under Config #${effectiveConfigId}.${savedNote}`,
       );
     } catch (err) {
       setLaunchStatus(null);
