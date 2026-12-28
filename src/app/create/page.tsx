@@ -107,14 +107,20 @@ export default function CreateTokenPage() {
         tokenDecimals: Number(decimals),
       });
 
+      const factoryAddress = AMMORA_DEPLOYMENT_PROFILE.launchFactoryAddress.trim();
+      if (!/^0x[0-9a-fA-F]{40}$/.test(factoryAddress)) {
+        throw new Error(`Invalid LaunchFactory address: ${factoryAddress || '(empty)'}`);
+      }
+      const toAddress = factoryAddress as `0x${string}`;
+
       const txHash = (await provider.request({
         method: 'eth_sendTransaction',
         params: [
           {
             from: address,
-            to: AMMORA_DEPLOYMENT_PROFILE.launchFactoryAddress,
+            to: toAddress,
             data,
-            value: '0x0',
+            value: '0x0' as `0x${string}`,
           },
         ],
       })) as `0x${string}`;
