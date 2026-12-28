@@ -2,7 +2,6 @@
 
 import React, { useState } from 'react';
 import { ExternalLink, RefreshCw, ShieldAlert } from 'lucide-react';
-import { DEMO_FEES } from '@/lib/demo-data';
 import { useWallet } from '@/components/WalletProvider';
 import { getExplorerAddressUrl, getExplorerTxUrl } from '@/config/chain';
 import {
@@ -32,8 +31,6 @@ export default function EarningsClaimsPage() {
   const [onchainError, setOnchainError] = useState<string | null>(null);
   const [txHash, setTxHash] = useState<`0x${string}` | null>(null);
 
-  const [notice, setNotice] = useState<string | null>(null);
-
   async function handleCheckClaimable() {
     setOnchainError(null);
     setOnchainStatus(null);
@@ -53,7 +50,7 @@ export default function EarningsClaimsPage() {
       const resolvedDec = Number.isInteger(dec) && dec >= 0 && dec <= 18 ? dec : 18;
       setTokenDecimals(resolvedDec);
       setClaimableRaw(raw);
-      const formatted = formatUnits(raw, resolvedDec, 6);
+      const formatted = formatUnits(raw, resolvedDec, 10);
       setOnchainStatus(
         raw > 0n
           ? `Claimable balance for ${shortAddress(address)}: ${formatted} (${tokenAddr.toLowerCase() === GIWA_WETH_ADDRESS.toLowerCase() ? 'WETH' : 'tokens'}).`
@@ -117,14 +114,13 @@ export default function EarningsClaimsPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-graphite-900">Revenue & Earnings Claims</h1>
+        <h1 className="text-2xl font-semibold tracking-tight text-graphite-900">Fee Claims</h1>
         <p className="mt-1 text-sm text-graphite-500">
-          Creator, Partner, and LP fee splits. A separate payout address can receive funds without gaining claim
-          authority — the entitled wallet always signs its own claim.
+          Check and claim your live accrued Creator, Partner, or LP fees directly from the GIWA Sepolia{' '}
+          <code>FeeVault</code>.
         </p>
       </div>
 
-      {/* Live On-Chain FeeVault Claims */}
       <section className="space-y-4 rounded-xl border border-accent-100 bg-surface p-5 text-xs">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
@@ -210,7 +206,7 @@ export default function EarningsClaimsPage() {
           </button>
           {claimableRaw !== null && (
             <span className="font-mono text-graphite-700">
-              Claimable: <strong>{formatUnits(claimableRaw, tokenDecimals, 6)}</strong>
+              Claimable: <strong>{formatUnits(claimableRaw, tokenDecimals, 10)}</strong>
             </span>
           )}
         </div>
@@ -234,44 +230,6 @@ export default function EarningsClaimsPage() {
           </a>
         )}
       </section>
-
-      <div className="space-y-3">
-        <h2 className="text-sm font-semibold text-graphite-900">Sample Fee Breakdown (DEMO)</h2>
-        {DEMO_FEES.map((fee) => (
-          <div
-            key={fee.id}
-            className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-graphite-100 bg-surface p-4 text-xs"
-          >
-            <div>
-              <div className="font-semibold text-graphite-900">
-                {fee.tokenSymbol} · {fee.role} Fee Share
-              </div>
-              <div className="mt-0.5 text-graphite-500">{fee.payoutNote}</div>
-            </div>
-            <div className="flex items-center gap-4">
-              <div className="text-right">
-                <div className="font-mono text-sm font-semibold text-graphite-900">{fee.amountWeth}</div>
-                <div className="text-[11px] text-accent-600">{fee.status}</div>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  setNotice(
-                    `DEMO preview for ${fee.role} claim (${fee.amountWeth}). Use the live FeeVault panel above to claim real fees on GIWA Sepolia.`,
-                  )
-                }
-                className="rounded-lg border border-graphite-100 bg-canvas px-3 py-2 font-medium text-graphite-700 hover:border-accent-600 hover:text-accent-600"
-              >
-                Preview Claim
-              </button>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {notice && (
-        <div className="rounded-xl border border-accent-100 bg-accent-50 p-3 text-xs text-graphite-700">{notice}</div>
-      )}
     </div>
   );
 }

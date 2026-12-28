@@ -13,11 +13,8 @@ type ResearchTab = 'overview' | 'tokenomics' | 'lifecycle' | 'risks';
 
 export default function TokenDetailPage() {
   const params = useParams<{ slug: string }>();
-  const { savedSlugs, toggleSaveToken, role } = useLaunchpad();
+  const { savedSlugs, toggleSaveToken } = useLaunchpad();
   const [tab, setTab] = useState<ResearchTab>('overview');
-  const [side, setSide] = useState<'buy' | 'sell'>('buy');
-  const [amount, setAmount] = useState('0.25');
-  const [previewNote, setPreviewNote] = useState<string | null>(null);
 
   const token = DEMO_TOKENS.find((t) => t.slug === params.slug);
   if (!token) {
@@ -32,8 +29,6 @@ export default function TokenDetailPage() {
   }
 
   const isSaved = savedSlugs.includes(token.slug);
-  const numericAmount = Number(amount) || 0;
-  const estOutput = side === 'buy' ? numericAmount / token.priceWeth : numericAmount * token.priceWeth;
 
   return (
     <div className="space-y-6">
@@ -201,87 +196,7 @@ export default function TokenDetailPage() {
 
         <div className="h-fit space-y-4">
         <CurveSwapPanel />
-        {/* Trade panel (strictly DEMO preview) */}
-        <aside className="h-fit space-y-4 rounded-xl border border-graphite-100 bg-surface p-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-graphite-900">Trade Preview</h2>
-            <span className="rounded-full bg-accent-50 px-2 py-0.5 text-[10px] font-medium text-accent-600">
-              DEMO only
-            </span>
-          </div>
 
-          <div className="grid grid-cols-2 rounded-lg bg-canvas p-1 text-xs font-medium">
-            <button
-              type="button"
-              onClick={() => {
-                setSide('buy');
-                setPreviewNote(null);
-              }}
-              className={`rounded-md py-1.5 ${side === 'buy' ? 'bg-surface text-accent-600 shadow-sm' : 'text-graphite-500'}`}
-            >
-              Buy
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSide('sell');
-                setPreviewNote(null);
-              }}
-              className={`rounded-md py-1.5 ${side === 'sell' ? 'bg-surface text-graphite-900 shadow-sm' : 'text-graphite-500'}`}
-            >
-              Sell
-            </button>
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="text-[11px] font-medium text-graphite-500">
-              Amount ({side === 'buy' ? 'WETH' : token.symbol})
-            </label>
-            <input
-              type="number"
-              step="0.01"
-              min="0"
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2 font-mono text-sm text-graphite-900 focus:border-accent-600 focus:outline-none"
-            />
-          </div>
-
-          <div className="space-y-1 rounded-lg bg-canvas p-3 text-xs">
-            <div className="flex justify-between">
-              <span className="text-graphite-500">Est. output (sample)</span>
-              <span className="font-mono font-medium text-graphite-900">
-                {side === 'buy' ? `${estOutput.toFixed(0)} ${token.symbol}` : `${estOutput.toFixed(5)} WETH`}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-graphite-500">Trading fee</span>
-              <span className="font-mono text-graphite-700">{(token.feeBps / 100).toFixed(2)}%</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-graphite-500">Active scenario</span>
-              <span className="capitalize text-graphite-700">{role}</span>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() =>
-              setPreviewNote(
-                'DEMO preview complete. No wallet signature was requested and no transaction was broadcast to GIWA Sepolia.',
-              )
-            }
-            className="w-full rounded-lg bg-accent-600 py-2.5 text-xs font-medium text-white hover:bg-accent-500"
-          >
-            Preview {side === 'buy' ? 'Buy' : 'Sell'} (DEMO)
-          </button>
-
-          {previewNote && (
-            <p className="rounded-lg border border-accent-100 bg-accent-50 p-2.5 text-[11px] text-graphite-700">
-              {previewNote}
-            </p>
-          )}
-        </aside>
         </div>
       </div>
     </div>

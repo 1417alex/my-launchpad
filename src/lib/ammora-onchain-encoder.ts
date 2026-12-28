@@ -35,6 +35,7 @@ export const SELECTORS = {
   balanceOf: '0x70a08231',
   decimals: '0x313ce567',
   symbol: '0x95d89b41',
+  name: '0x06fdde03',
   deposit: '0xd0e30db0',
 } as const;
 
@@ -101,6 +102,10 @@ export function encodeDecimals(): `0x${string}` {
 
 export function encodeSymbol(): `0x${string}` {
   return SELECTORS.symbol as `0x${string}`;
+}
+
+export function encodeName(): `0x${string}` {
+  return SELECTORS.name as `0x${string}`;
 }
 
 export function encodeWethDeposit(): `0x${string}` {
@@ -170,6 +175,8 @@ export function decodeAddress(hex: string): `0x${string}` {
   const addrHex = body.slice(24, 64);
   return `0x${addrHex}` as `0x${string}`;
 }
+
+export const decodeAbiString = decodeString;
 
 export function decodeString(hex: string): string {
   const cleaned = hex.trim();

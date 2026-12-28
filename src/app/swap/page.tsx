@@ -1,8 +1,20 @@
 'use client';
 
-import React from 'react';
+import React, { Suspense } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { CurveSwapPanel } from '@/components/CurveSwapPanel';
+
+function SwapContent() {
+  const searchParams = useSearchParams();
+  const initialCurveAddress = searchParams.get('curve') ?? undefined;
+
+  return (
+    <div className="max-w-xl">
+      <CurveSwapPanel initialCurveAddress={initialCurveAddress} />
+    </div>
+  );
+}
 
 export default function SwapPage() {
   return (
@@ -11,8 +23,8 @@ export default function SwapPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-graphite-900">Swap (GIWA Sepolia)</h1>
           <p className="mt-1 text-sm text-graphite-500">
-            Trade tokens directly against any live <code>ALCSegmentedPoolV4</code> curve using your connected browser
-            wallet. Wrap ETH to WETH, check live quotes, approve allowances, and swap on-chain.
+            Trade tokens directly against live <code>ALCSegmentedPoolV4</code> bonding curves discovered automatically
+            from GIWA Sepolia.
           </p>
         </div>
         <Link
@@ -23,9 +35,15 @@ export default function SwapPage() {
         </Link>
       </div>
 
-      <div className="max-w-xl">
-        <CurveSwapPanel />
-      </div>
+      <Suspense
+        fallback={
+          <div className="max-w-xl rounded-xl border border-graphite-100 bg-surface p-4 text-xs text-graphite-500">
+            Loading swap panel…
+          </div>
+        }
+      >
+        <SwapContent />
+      </Suspense>
     </div>
   );
 }

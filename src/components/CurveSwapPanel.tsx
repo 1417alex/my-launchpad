@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, ExternalLink, RefreshCw, ShieldAlert } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronRight, ExternalLink, RefreshCw, ShieldAlert } from 'lucide-react';
 import { useWallet } from '@/components/WalletProvider';
 import { getExplorerAddressUrl, getExplorerTxUrl } from '@/config/chain';
 import {
@@ -26,8 +26,9 @@ import {
   toHexQuantity,
   waitForReceipt,
 } from '@/lib/ammora-onchain-encoder';
-import { getEthereumProvider, shortAddress } from '@/lib/wallet';
+import { discoverGiwaLaunches } from '@/lib/discover-giwa-launches';
 import { readSavedCurves, upsertSavedCurve, type SavedCurveEntry } from '@/lib/launched-tokens';
+import { getEthereumProvider, shortAddress } from '@/lib/wallet';
 
 const NOT_A_CURVE_MSG =
   'This address is not an active bonding curve contract — paste the curve address (from Tokens minted on your launch tx).';
@@ -57,11 +58,14 @@ function isRevertLike(msg: string): boolean {
   return /revert|call exception|invalid opcode|execution reverted|missing revert data/i.test(msg);
 }
 
-export function CurveSwapPanel() {
+export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: string }) {
   const { address, isOnGiwaSepolia, connect, switchToGiwa } = useWallet();
 
   const [savedCurves, setSavedCurves] = useState<SavedCurveEntry[]>([]);
-  const [curveInput, setCurveInput] = useState('');
+  const [discovering, setDiscovering] = useState(false);
+  const [showManualInput, setShowManualInput] = useState(false);
+
+  const [curveInput, setCurveInput] = useState(initialCurveAddress?.trim() || '');
   const [side, setSide] = useState<'buy' | 'sell'>('buy');
   const [amountInput, setAmountInput] = useState('0.0000001');
   const [wrapAmountInput, setWrapAmountInput] = useState('0.0001');
@@ -79,13 +83,38 @@ export function CurveSwapPanel() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [txHash, setTxHash] = useState<`0x${string}` | null>(null);
 
+  const runDiscovery = useCallback(
+    async (force = false) => {
+      setDiscovering(true);
+      try {
+        await discoverGiwaLaunches({ force });
+        const refreshed = readSavedCurves();
+        setSavedCurves(refreshed);
+        setCurveInput((prev) => {
+          if (prev.trim()) return prev;
+          if (initialCurveAddress?.trim()) return initialCurveAddress.trim();
+          return refreshed[0]?.curveAddress ?? '';
+        });
+      } catch {
+        // gracefully keep any existing saved curves
+        setSavedCurves(readSavedCurves());
+      } finally {
+        setDiscovering(false);
+      }
+    },
+    [initialCurveAddress],
+  );
+
   useEffect(() => {
-    const list = readSavedCurves();
-    setSavedCurves(list);
-    if (list[0]) {
-      setCurveInput(list[0].curveAddress);
+    const local = readSavedCurves();
+    setSavedCurves(local);
+    if (initialCurveAddress?.trim()) {
+      setCurveInput(initialCurveAddress.trim());
+    } else if (local[0]) {
+      setCurveInput(local[0].curveAddress);
     }
-  }, []);
+    void runDiscovery(false);
+  }, [initialCurveAddress, runDiscovery]);
 
   const verifyCurve = useCallback(async (rawAddr: string): Promise<VerifiedCurveInfo | null> => {
     const trimmed = rawAddr.trim();
@@ -111,10 +140,7 @@ export function CurveSwapPanel() {
       const baseToken = decodeAddress(baseTokenHex);
       const quoteToken = decodeAddress(quoteTokenHex);
 
-      if (
-        !(status === 1 || status === 2 || status === 3) ||
-        baseToken.toLowerCase() === ZERO_ADDRESS
-      ) {
+      if (!(status === 1 || status === 2 || status === 3) || baseToken.toLowerCase() === ZERO_ADDRESS) {
         setCurveInfo(null);
         setCurveCheckError(NOT_A_CURVE_MSG);
         return null;
@@ -178,7 +204,7 @@ export function CurveSwapPanel() {
     }
     const timer = setTimeout(() => {
       void verifyCurve(trimmed);
-    }, 350);
+    }, 300);
     return () => clearTimeout(timer);
   }, [curveInput, verifyCurve]);
 
@@ -401,9 +427,7 @@ export function CurveSwapPanel() {
         setStatusMsg(null);
         setErrorMsg('Swap transaction reverted. Confirm allowance, WETH balance, and slippage tolerance.');
       } else {
-        setStatusMsg(
-          `Swap confirmed! (${side === 'buy' ? `WETH → ${info.baseSymbol}` : `${info.baseSymbol} → WETH`})`,
-        );
+        setStatusMsg(`Swap confirmed! (${side === 'buy' ? `WETH → ${info.baseSymbol}` : `${info.baseSymbol} → WETH`})`);
         void verifyCurve(info.curveAddr);
       }
     } catch (err) {
@@ -466,11 +490,15 @@ export function CurveSwapPanel() {
       ) : null}
 
       <div className="space-y-2">
-        {savedCurves.length > 0 && (
-          <label className="block space-y-1">
-            <span className="text-[11px] font-medium text-graphite-600">Saved Tokens / Curves</span>
+        <div className="flex items-end gap-2">
+          <label className="min-w-0 flex-1 space-y-1">
+            <span className="text-[11px] font-medium text-graphite-600">Select Token / Curve</span>
             <select
-              value={savedCurves.some((c) => c.curveAddress.toLowerCase() === curveInput.trim().toLowerCase()) ? curveInput.trim() : ''}
+              value={
+                savedCurves.some((c) => c.curveAddress.toLowerCase() === curveInput.trim().toLowerCase())
+                  ? curveInput.trim()
+                  : ''
+              }
               onChange={(e) => {
                 if (e.target.value) {
                   setCurveInput(e.target.value);
@@ -482,17 +510,41 @@ export function CurveSwapPanel() {
               }}
               className="w-full rounded-lg border border-graphite-100 bg-canvas px-2.5 py-2 font-mono text-[11px] text-graphite-900 focus:border-accent-600 focus:outline-none"
             >
-              <option value="">Choose a saved curve or paste below…</option>
+              {savedCurves.length === 0 ? (
+                <option value="">{discovering ? 'Discovering live launches…' : 'No live curves found yet'}</option>
+              ) : (
+                <option value="">Choose a live curve…</option>
+              )}
               {savedCurves.map((c) => (
                 <option key={c.curveAddress} value={c.curveAddress}>
                   {c.symbol} — {shortAddress(c.curveAddress)}
+                  {c.status ? ` [${curveStatusLabel(c.status)}]` : ''}
                 </option>
               ))}
             </select>
           </label>
-        )}
-        <label className="block space-y-1">
-          <span className="text-[11px] font-medium text-graphite-600">Curve Contract Address</span>
+          <button
+            type="button"
+            disabled={discovering}
+            onClick={() => void runDiscovery(true)}
+            title="Rescan GIWA Sepolia factory logs"
+            className="inline-flex h-[34px] shrink-0 items-center gap-1 rounded-lg border border-graphite-100 bg-canvas px-2.5 text-[11px] font-medium text-graphite-700 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${discovering ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowManualInput((prev) => !prev)}
+          className="inline-flex items-center gap-1 text-[11px] text-graphite-500 hover:text-accent-600"
+        >
+          {showManualInput ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+          Or paste another curve address
+        </button>
+
+        {showManualInput && (
           <input
             type="text"
             value={curveInput}
@@ -503,10 +555,10 @@ export function CurveSwapPanel() {
               setErrorMsg(null);
               setStatusMsg(null);
             }}
-            placeholder="0x... (pre-filled after Create Token)"
+            placeholder="0x... (verified automatically)"
             className="w-full rounded-lg border border-graphite-100 bg-canvas px-2.5 py-2 font-mono text-[11px] text-graphite-900 focus:border-accent-600 focus:outline-none"
           />
-        </label>
+        )}
 
         {checkingCurve && (
           <p className="text-[11px] text-graphite-500">Verifying bonding curve contract on GIWA Sepolia...</p>
