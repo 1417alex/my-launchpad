@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { getStorageAdapter, listStorageProviderSummaries } from '@/lib/storage-adapters';
+import {
+  getStorageAdapter,
+  listStorageProviderSummaries,
+  resolveActiveStorageProvider,
+} from '@/lib/storage-adapters';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,7 +13,10 @@ const TestBodySchema = z.object({
 });
 
 export async function GET() {
-  return NextResponse.json({ providers: listStorageProviderSummaries() });
+  return NextResponse.json({
+    activeProvider: resolveActiveStorageProvider(),
+    providers: listStorageProviderSummaries(),
+  });
 }
 
 export async function POST(request: Request) {

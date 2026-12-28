@@ -77,6 +77,8 @@ export interface MediaAssetMetadata {
   description: string;
   imageFilename: string;
   imageUrl: string;
+  publicId?: string;
+  sha256?: string;
   mimeType: string;
   bytes: number;
   width: number;
@@ -85,6 +87,7 @@ export interface MediaAssetMetadata {
   createdAt: string;
   metadataFilename: string;
   metadataUrl: string;
+  metadataNote?: string;
 }
 
 export interface DraftToken {
