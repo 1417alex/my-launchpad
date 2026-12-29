@@ -7,14 +7,14 @@ export default function HelpPage() {
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-graphite-900">Help & Troubleshooting</h1>
-        <p className="mt-1 text-sm text-graphite-500">Common questions for operating My Launchpad locally.</p>
+        <p className="mt-1 text-sm text-graphite-500">Common questions for operating Liberty locally.</p>
       </div>
 
       <div className="space-y-3 text-xs">
         {[
           [
             'Why are SVG and HTML images rejected?',
-            'SVG and HTML can contain embedded scripts. For safety, My Launchpad only accepts PNG, JPEG, WebP, or GIF images verified by content signature and pixel dimensions.',
+            'SVG and HTML can contain embedded scripts. For safety, Liberty only accepts PNG, JPEG, WebP, or GIF images verified by content signature and pixel dimensions.',
           ],
           [
             'Why does my wallet show ETH but not WETH?',

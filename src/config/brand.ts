@@ -1,5 +1,5 @@
 /**
- * Single editable branding & presentation config for My Launchpad.
+ * Single editable branding & presentation config for Liberty.
  * Operators can also preview overrides in the Operator Workspace; those are
  * persisted locally in `.local-data/store.json`.
  */
@@ -31,11 +31,11 @@ export interface BrandConfig {
 }
 
 export const BRAND_CONFIG: BrandConfig = {
-  name: 'My Launchpad',
-  tagline: 'Structured token launches, liquidity, team revenue, and releases',
+  name: 'Liberty',
+  tagline: 'Structured token launches, swaps, liquidity, staking, and claims on GIWA Sepolia',
   audience: 'A project or foundation operating launches, liquidity, team revenue and token releases',
-  logoMark: 'ML',
-  logoAlt: 'My Launchpad emblem',
+  logoMark: 'L',
+  logoAlt: 'Liberty emblem',
   theme: {
     mode: 'light',
     background: '#F8F8FA',

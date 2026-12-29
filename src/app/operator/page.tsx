@@ -55,7 +55,7 @@ export default function OperatorWorkspacePage() {
   }, []);
 
   async function saveBrand() {
-    await updateBranding({ name: brandName.trim() || 'My Launchpad', tagline: tagline.trim(), accentHex });
+    await updateBranding({ name: brandName.trim() || 'Liberty', tagline: tagline.trim(), accentHex });
     setBrandSaved('Branding saved locally to .local-data/store.json.');
   }
 

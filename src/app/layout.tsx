@@ -6,8 +6,12 @@ import { AppShell } from '@/components/AppShell';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: `${BRAND_CONFIG.name} — GIWA Sepolia Launchpad`,
+  title: 'Liberty — GIWA Sepolia Launchpad',
   description: BRAND_CONFIG.tagline,
+  icons: {
+    icon: '/liberty-logo.jpg',
+    apple: '/liberty-logo.jpg',
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

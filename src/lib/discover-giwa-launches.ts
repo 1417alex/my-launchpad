@@ -1,6 +1,7 @@
 /**
  * Automatic live on-chain discovery of Ammora V4 bonding curve launches on GIWA Sepolia.
- * Scans `ALCSegmentedFactoryV4` logs via public RPC (zero external SDK deps, zero private keys).
+ * Scans `ALCSegmentedFactoryV4` logs via serialized public RPC queue (zero external SDK deps,
+ * zero private keys, 5-minute cache, shared in-flight promise).
  */
 
 import {
@@ -13,6 +14,7 @@ import {
   encodeName,
   encodeSymbol,
   ethCall,
+  queuedRpcPost,
 } from '@/lib/ammora-onchain-encoder';
 import { upsertSavedCurve } from '@/lib/launched-tokens';
 
@@ -21,8 +23,8 @@ export const GIWA_LAUNCH_FACTORY_ADDRESS =
 
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 const CACHE_STORAGE_KEY = 'my_launchpad_discovered_launches_cache_v1';
-const CACHE_TTL_MS = 60_000;
-const DEFAULT_SCAN_BLOCKS = 100_000n;
+const CACHE_TTL_MS = 300_000; // 5 minutes
+const DEFAULT_SCAN_BLOCKS = 50_000n; // 5 chunks of 10,000 blocks
 const PRIMARY_CHUNK_SIZE = 10_000n;
 const FALLBACK_CHUNK_SIZE = 2_000n;
 
@@ -51,34 +53,10 @@ interface CachePayload {
 }
 
 let memoryCache: CachePayload | null = null;
-
-async function rpcPost<T>(method: string, params: unknown[], rpcUrl: string): Promise<T> {
-  const res = await fetch(rpcUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: Date.now() + Math.floor(Math.random() * 1000),
-      method,
-      params,
-    }),
-  });
-  if (!res.ok) {
-    throw new Error(`RPC HTTP ${res.status}`);
-  }
-  const json = (await res.json()) as { result?: T; error?: { message?: string } };
-  if (json.error) {
-    throw new Error(json.error.message || `RPC error in ${method}`);
-  }
-  return json.result as T;
-}
+let inFlightDiscovery: Promise<DiscoveredLaunch[]> | null = null;
 
 function toHexBlock(n: bigint): `0x${string}` {
   return `0x${n.toString(16)}` as `0x${string}`;
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function extractCandidatesFromLog(log: RawLog, factoryLower: string): `0x${string}`[] {
@@ -158,7 +136,7 @@ async function fetchFactoryLogsBackward(
     const fromPrimary = cursor >= PRIMARY_CHUNK_SIZE ? cursor - PRIMARY_CHUNK_SIZE + 1n : 0n;
     const clampedFrom = fromPrimary < minBlock ? minBlock : fromPrimary;
     try {
-      const logs = await rpcPost<RawLog[]>(
+      const logs = await queuedRpcPost<RawLog[]>(
         'eth_getLogs',
         [
           {
@@ -173,7 +151,6 @@ async function fetchFactoryLogsBackward(
         allLogs.push(...logs);
       }
       cursor = clampedFrom > 0n ? clampedFrom - 1n : 0n;
-      await sleep(80);
     } catch {
       // Fallback to smaller 2,000-block chunks if RPC rejects range
       let subCursor = cursor;
@@ -182,7 +159,7 @@ async function fetchFactoryLogsBackward(
         const subFrom = subCursor >= FALLBACK_CHUNK_SIZE ? subCursor - FALLBACK_CHUNK_SIZE + 1n : 0n;
         const boundedSubFrom = subFrom < clampedFrom ? clampedFrom : subFrom;
         try {
-          const subLogs = await rpcPost<RawLog[]>(
+          const subLogs = await queuedRpcPost<RawLog[]>(
             'eth_getLogs',
             [
               {
@@ -202,7 +179,6 @@ async function fetchFactoryLogsBackward(
         }
         if (boundedSubFrom === 0n) break;
         subCursor = boundedSubFrom - 1n;
-        await sleep(60);
       }
       if (!anySucceeded && clampedFrom === minBlock) {
         break;
@@ -213,23 +189,8 @@ async function fetchFactoryLogsBackward(
   return allLogs;
 }
 
-export async function discoverGiwaLaunches(options?: {
-  force?: boolean;
-  scanBlocks?: bigint;
-  rpcUrl?: string;
-}): Promise<DiscoveredLaunch[]> {
-  const force = Boolean(options?.force);
-  const scanBlocks = options?.scanBlocks ?? DEFAULT_SCAN_BLOCKS;
-  const rpcUrl = options?.rpcUrl ?? GIWA_SEPOLIA_RPC_URL;
-
-  if (!force) {
-    const cached = readLocalCache();
-    if (cached) {
-      return cached.launches;
-    }
-  }
-
-  const latestHex = await rpcPost<string>('eth_blockNumber', [], rpcUrl);
+async function runDiscoveryScan(scanBlocks: bigint, rpcUrl: string): Promise<DiscoveredLaunch[]> {
+  const latestHex = await queuedRpcPost<string>('eth_blockNumber', [], rpcUrl);
   const latestBlock = BigInt(latestHex);
 
   const logs = await fetchFactoryLogsBackward(latestBlock, scanBlocks, rpcUrl);
@@ -260,26 +221,35 @@ export async function discoverGiwaLaunches(options?: {
   for (const cand of sortedCandidates) {
     if (seenCurves.has(cand.addr.toLowerCase())) continue;
     try {
-      const [statusHex, baseTokenHex] = await Promise.all([
-        ethCall(cand.addr, encodeCurveRead('status'), rpcUrl),
-        ethCall(cand.addr, encodeCurveRead('baseToken'), rpcUrl),
-      ]);
+      const statusHex = await ethCall(cand.addr, encodeCurveRead('status'), rpcUrl);
       const status = Number(decodeUint256(statusHex));
-      const tokenAddress = decodeAddress(baseTokenHex);
-
-      if (!(status === 1 || status === 2 || status === 3) || tokenAddress.toLowerCase() === ZERO_ADDRESS) {
+      if (!(status === 1 || status === 2 || status === 3)) {
         continue;
       }
 
-      const [quoteResHex, migQuoteHex, symHex, nameHex, decHex] = await Promise.all([
-        ethCall(cand.addr, encodeCurveRead('quoteReserve'), rpcUrl).catch(() => '0x0' as `0x${string}`),
-        ethCall(cand.addr, encodeCurveRead('migrationQuoteThreshold'), rpcUrl).catch(
-          () => '0x0' as `0x${string}`,
-        ),
-        ethCall(tokenAddress, encodeSymbol(), rpcUrl).catch(() => '0x' as `0x${string}`),
-        ethCall(tokenAddress, encodeName(), rpcUrl).catch(() => '0x' as `0x${string}`),
-        ethCall(tokenAddress, encodeDecimals(), rpcUrl).catch(() => '0x' as `0x${string}`),
-      ]);
+      const baseTokenHex = await ethCall(cand.addr, encodeCurveRead('baseToken'), rpcUrl);
+      const tokenAddress = decodeAddress(baseTokenHex);
+      if (tokenAddress.toLowerCase() === ZERO_ADDRESS) {
+        continue;
+      }
+
+      const quoteResHex = await ethCall(cand.addr, encodeCurveRead('quoteReserve'), rpcUrl).catch(
+        () => '0x0' as `0x${string}`,
+      );
+      const migQuoteHex = await ethCall(
+        cand.addr,
+        encodeCurveRead('migrationQuoteThreshold'),
+        rpcUrl,
+      ).catch(() => '0x0' as `0x${string}`);
+      const symHex = await ethCall(tokenAddress, encodeSymbol(), rpcUrl).catch(
+        () => '0x' as `0x${string}`,
+      );
+      const nameHex = await ethCall(tokenAddress, encodeName(), rpcUrl).catch(
+        () => '0x' as `0x${string}`,
+      );
+      const decHex = await ethCall(tokenAddress, encodeDecimals(), rpcUrl).catch(
+        () => '0x' as `0x${string}`,
+      );
 
       const decRaw = Number(decodeUint256(decHex));
       const baseDecimals = Number.isInteger(decRaw) && decRaw >= 0 && decRaw <= 18 ? decRaw : 9;
@@ -301,7 +271,6 @@ export async function discoverGiwaLaunches(options?: {
       seenCurves.add(cand.addr.toLowerCase());
       discovered.push(entry);
 
-      // Persist into shared browser saved-curves list
       upsertSavedCurve({
         curveAddress: entry.curveAddress,
         tokenAddress: entry.tokenAddress,
@@ -317,4 +286,31 @@ export async function discoverGiwaLaunches(options?: {
   discovered.sort((a, b) => b.blockNumber - a.blockNumber);
   writeLocalCache({ fetchedAt: Date.now(), launches: discovered });
   return discovered;
+}
+
+export async function discoverGiwaLaunches(options?: {
+  force?: boolean;
+  scanBlocks?: bigint;
+  rpcUrl?: string;
+}): Promise<DiscoveredLaunch[]> {
+  const force = Boolean(options?.force);
+  const scanBlocks = options?.scanBlocks ?? DEFAULT_SCAN_BLOCKS;
+  const rpcUrl = options?.rpcUrl ?? GIWA_SEPOLIA_RPC_URL;
+
+  if (!force) {
+    const cached = readLocalCache();
+    if (cached) {
+      return cached.launches;
+    }
+  }
+
+  // Share an in-flight promise so React StrictMode double-mounts never spam the RPC
+  if (inFlightDiscovery) {
+    return inFlightDiscovery;
+  }
+
+  inFlightDiscovery = runDiscoveryScan(scanBlocks, rpcUrl).finally(() => {
+    inFlightDiscovery = null;
+  });
+  return inFlightDiscovery;
 }

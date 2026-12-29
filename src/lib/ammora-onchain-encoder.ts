@@ -1,5 +1,5 @@
 /**
- * Zero-dependency pure TypeScript ABI encoder/decoder and RPC helpers for
+ * Zero-dependency pure TypeScript ABI encoder/decoder and rate-limit-safe RPC helpers for
  * Ammora V4 on-chain Curve Swap, Migration, FeeVault Claims, and ERC20/WETH calls.
  *
  * All address, calldata, and value outputs use strict `` `0x${string}` `` typing
@@ -37,6 +37,7 @@ export const SELECTORS = {
   symbol: '0x95d89b41',
   name: '0x06fdde03',
   deposit: '0xd0e30db0',
+  withdraw: '0x2e1a7d4d',
 } as const;
 
 export type CurveReadFn =
@@ -47,6 +48,20 @@ export type CurveReadFn =
   | 'migrationQuoteThreshold'
   | 'migrationBaseThreshold'
   | 'status';
+
+export const RPC_BUSY_MSG = 'GIWA public RPC is busy — wait a few seconds and retry.';
+
+export function isRateLimitError(msg: string): boolean {
+  return /over rate limit|rate limit|too many requests|429/i.test(msg);
+}
+
+export function friendlyRpcError(err: unknown, fallback: string): string {
+  const code = (err as { code?: number })?.code;
+  if (code === 4001) return 'Transaction canceled in wallet.';
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  if (isRateLimitError(raw)) return RPC_BUSY_MSG;
+  return raw || fallback;
+}
 
 export function assertAddress(addr: string, label = 'Address'): `0x${string}` {
   const cleaned = addr.trim();
@@ -110,6 +125,10 @@ export function encodeName(): `0x${string}` {
 
 export function encodeWethDeposit(): `0x${string}` {
   return SELECTORS.deposit as `0x${string}`;
+}
+
+export function encodeWethWithdraw(amount: bigint): `0x${string}` {
+  return `${SELECTORS.withdraw}${padUint256(amount)}` as `0x${string}`;
 }
 
 // --- Curve Encoders ---
@@ -242,6 +261,81 @@ export function curveStatusLabel(status: number): string {
   return `Unknown (${status})`;
 }
 
+// --- Serialized Rate-Limit-Safe RPC Queue ---
+
+const RPC_MIN_GAP_MS = 220;
+const RPC_RETRY_BACKOFF_MS = 900;
+
+let rpcQueue: Promise<void> = Promise.resolve();
+let lastRpcAt = 0;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Serializes HTTP JSON-RPC calls with ~220 ms spacing and a single retry
+ * with backoff on HTTP 429 or "over rate limit" responses so GIWA Sepolia's
+ * public endpoint stays responsive and does not block wallet nonces.
+ */
+export function queuedRpcPost<T>(
+  method: string,
+  params: unknown[],
+  rpcUrl: string = GIWA_SEPOLIA_RPC_URL,
+): Promise<T> {
+  const run = async (): Promise<T> => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const waitMs = RPC_MIN_GAP_MS - (Date.now() - lastRpcAt);
+      if (waitMs > 0) {
+        await sleep(waitMs);
+      }
+      lastRpcAt = Date.now();
+
+      const res = await fetch(rpcUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: Date.now() + Math.floor(Math.random() * 1000),
+          method,
+          params,
+        }),
+      });
+
+      if (res.status === 429) {
+        if (attempt === 0) {
+          await sleep(RPC_RETRY_BACKOFF_MS);
+          continue;
+        }
+        throw new Error(RPC_BUSY_MSG);
+      }
+
+      if (!res.ok) {
+        throw new Error(`RPC HTTP ${res.status}`);
+      }
+
+      const json = (await res.json()) as { result?: T; error?: { message?: string } };
+      if (json.error) {
+        const msg = json.error.message || `RPC error in ${method}`;
+        if (attempt === 0 && isRateLimitError(msg)) {
+          await sleep(RPC_RETRY_BACKOFF_MS);
+          continue;
+        }
+        throw new Error(isRateLimitError(msg) ? RPC_BUSY_MSG : msg);
+      }
+      return json.result as T;
+    }
+    throw new Error(RPC_BUSY_MSG);
+  };
+
+  const resultPromise = rpcQueue.then(run, run);
+  rpcQueue = resultPromise.then(
+    () => undefined,
+    () => undefined,
+  );
+  return resultPromise;
+}
+
 // --- RPC & Receipt Helpers ---
 
 export interface TransactionReceiptResult {
@@ -264,6 +358,29 @@ function getWindowEthereum(): Eip1193Like | null {
   return eth && typeof eth.request === 'function' ? eth : null;
 }
 
+export async function getEthBalance(
+  account: string,
+  rpcUrl: string = GIWA_SEPOLIA_RPC_URL,
+): Promise<bigint> {
+  const addr = assertAddress(account, 'Account address');
+  const eth = getWindowEthereum();
+  if (eth) {
+    try {
+      const hex = (await eth.request({
+        method: 'eth_getBalance',
+        params: [addr, 'latest'],
+      })) as string;
+      if (typeof hex === 'string' && hex.startsWith('0x')) {
+        return decodeUint256(hex);
+      }
+    } catch {
+      // fall through to queued public RPC
+    }
+  }
+  const result = await queuedRpcPost<string>('eth_getBalance', [addr, 'latest'], rpcUrl);
+  return decodeUint256(result ?? '0x0');
+}
+
 export async function ethCall(
   to: string,
   data: `0x${string}`,
@@ -281,26 +398,13 @@ export async function ethCall(
         return res as `0x${string}`;
       }
     } catch {
-      // fall through to public HTTP RPC
+      // fall through to queued public HTTP RPC
     }
   }
 
-  const response = await fetch(rpcUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: Date.now(),
-      method: 'eth_call',
-      params: [{ to: target, data }, 'latest'],
-    }),
-  });
-  const json = (await response.json()) as { result?: string; error?: { message?: string } };
-  if (json.error) {
-    throw new Error(json.error.message || 'eth_call failed on GIWA Sepolia RPC.');
-  }
-  const result = json.result ?? '0x';
-  return (result.startsWith('0x') ? result : `0x${result}`) as `0x${string}`;
+  const result = await queuedRpcPost<string>('eth_call', [{ to: target, data }, 'latest'], rpcUrl);
+  const safe = result ?? '0x';
+  return (safe.startsWith('0x') ? safe : `0x${safe}`) as `0x${string}`;
 }
 
 export async function waitForReceipt(
@@ -324,18 +428,11 @@ export async function waitForReceipt(
     }
     if (!receipt) {
       try {
-        const res = await fetch(rpcUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            jsonrpc: '2.0',
-            id: Date.now(),
-            method: 'eth_getTransactionReceipt',
-            params: [txHash],
-          }),
-        });
-        const json = (await res.json()) as { result?: TransactionReceiptResult | null };
-        receipt = json.result ?? null;
+        receipt = (await queuedRpcPost<TransactionReceiptResult | null>(
+          'eth_getTransactionReceipt',
+          [txHash],
+          rpcUrl,
+        )) ?? null;
       } catch {
         receipt = null;
       }
@@ -343,7 +440,7 @@ export async function waitForReceipt(
     if (receipt && receipt.blockNumber) {
       return receipt;
     }
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    await sleep(intervalMs);
   }
   return null;
 }
