@@ -38,6 +38,20 @@ export const SELECTORS = {
   name: '0x06fdde03',
   deposit: '0xd0e30db0',
   withdraw: '0x2e1a7d4d',
+  // Ammora AStake Vault
+  aStakeToken: '0x51ed6a30',
+  aStakeRewardTokenA: '0x6b8ba92c',
+  aStakeRewardTokenB: '0xaa7b83e3',
+  aStakeTotalStaked: '0x817b1cd2',
+  aStakeUnstakeLockDuration: '0xcaa07280',
+  aStakePaused: '0xbbb781cc',
+  aStakeAccounts: '0xe57466fd',
+  aStakePendingRewards: '0x31d7a262',
+  aStakeStake: '0xa694fc3a',
+  aStakeRequestUnstake: '0x23095721',
+  aStakeWithdrawUnstake: '0xac964697',
+  aStakeCancelUnstake: '0x2b187b2b',
+  aStakeClaim: '0x1e83409a',
 } as const;
 
 export type CurveReadFn =
@@ -172,6 +186,57 @@ export function encodeFeeVaultClaimable(token: string, beneficiary: string): `0x
 
 export function encodeFeeVaultClaim(token: string, recipient: string): `0x${string}` {
   return `${SELECTORS.claim}${padAddress(token)}${padAddress(recipient)}` as `0x${string}`;
+}
+
+// --- Ammora AStake Encoders ---
+
+export type AStakeReadSelector =
+  | typeof SELECTORS.aStakeToken
+  | typeof SELECTORS.aStakeRewardTokenA
+  | typeof SELECTORS.aStakeRewardTokenB
+  | typeof SELECTORS.aStakeTotalStaked
+  | typeof SELECTORS.aStakeUnstakeLockDuration
+  | typeof SELECTORS.aStakePaused;
+
+export function encodeAStakeRead(selector: AStakeReadSelector): `0x${string}` {
+  return selector as `0x${string}`;
+}
+
+export function encodeAStakeAccount(account: string): `0x${string}` {
+  return `${SELECTORS.aStakeAccounts}${padAddress(account)}` as `0x${string}`;
+}
+
+export function encodeAStakePendingRewards(account: string): `0x${string}` {
+  return `${SELECTORS.aStakePendingRewards}${padAddress(account)}` as `0x${string}`;
+}
+
+export function encodeAStakeStake(amount: bigint): `0x${string}` {
+  return `${SELECTORS.aStakeStake}${padUint256(amount)}` as `0x${string}`;
+}
+
+export function encodeAStakeRequestUnstake(amount: bigint): `0x${string}` {
+  return `${SELECTORS.aStakeRequestUnstake}${padUint256(amount)}` as `0x${string}`;
+}
+
+export function encodeAStakeWithdrawUnstake(requestId: bigint): `0x${string}` {
+  return `${SELECTORS.aStakeWithdrawUnstake}${padUint256(requestId)}` as `0x${string}`;
+}
+
+export function encodeAStakeCancelUnstake(requestId: bigint): `0x${string}` {
+  return `${SELECTORS.aStakeCancelUnstake}${padUint256(requestId)}` as `0x${string}`;
+}
+
+export function encodeAStakeClaim(recipient: string): `0x${string}` {
+  return `${SELECTORS.aStakeClaim}${padAddress(recipient)}` as `0x${string}`;
+}
+
+export function decodeUint256Pair(hex: string): [bigint, bigint] {
+  const cleaned = hex.trim();
+  const body = cleaned.startsWith('0x') ? cleaned.slice(2) : cleaned;
+  if (body.length < 128 || !/^[0-9a-fA-F]+$/.test(body.slice(0, 128))) {
+    return [0n, 0n];
+  }
+  return [BigInt(`0x${body.slice(0, 64)}`), BigInt(`0x${body.slice(64, 128)}`)];
 }
 
 // --- ABI Decoders & Unit Helpers ---
