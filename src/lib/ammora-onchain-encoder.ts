@@ -11,6 +11,7 @@ export const GIWA_SEPOLIA_EXPLORER_BASE = 'https://sepolia-explorer.giwa.io';
 export const GIWA_WETH_ADDRESS = '0x4200000000000000000000000000000000000006' as `0x${string}`;
 export const FEE_VAULT_ADDRESS = '0x414Be4a093fDFd7292dCa95C4D6fdD3905Ee6800' as `0x${string}`;
 export const AMMORA_GIWA_YIELD_VAULT_FACTORY = '0x9f37ab9afba33ca28ea28327f0946343ee301c7f' as `0x${string}`;
+export const AMMORA_GIWA_ALMM_POSITION_MANAGER = '0xcde333bfa48ba90e6a6db75775488ac34d03e2c8' as `0x${string}`;
 
 export const LAST_CURVE_ADDRESS_STORAGE_KEY = 'my_launchpad_last_curve_address';
 export const LAST_TOKEN_ADDRESS_STORAGE_KEY = 'my_launchpad_last_token_address';
@@ -62,6 +63,10 @@ export const SELECTORS = {
   ayVaultPreviewRedeem: '0x4cdad506',
   ayVaultDeposit: '0xbc157ac1',
   ayVaultRedeem: '0x54a52451',
+  // Ammora ALMM PositionManager
+  almmCreatePosition: '0x35286dd4',
+  almmAddLiquidityToPosition: '0x8a5b1eaa',
+  almmRemoveLiquidity: '0x5e1cf87b',
 } as const;
 
 export type CurveReadFn =
@@ -339,6 +344,99 @@ export function encodeAYVaultFactoryCreateVault(params: {
     `${padUint256(BigInt(performanceFeeBps))}` +
     `${padUint256(BigInt(unlockSeconds))}` +
     `${saltBody}`
+  ) as `0x${string}`;
+}
+
+// --- Ammora ALMM PositionManager Encoders ---
+
+export interface AlmmBinDeposit {
+  binId: number;
+  baseAmount: bigint;
+  quoteAmount: bigint;
+  minimumShares: bigint;
+}
+
+export function encodeInt24(value: number): string {
+  if (!Number.isInteger(value) || value < -8388608 || value > 8388607) {
+    throw new Error(`binId must be an int24 integer between -8388608 and 8388607 (got ${value}).`);
+  }
+  const big = BigInt(value);
+  const twosComplement = big < 0n ? (1n << 256n) + big : big;
+  return twosComplement.toString(16).padStart(64, '0');
+}
+
+function encodeBinDepositTuple(dep: AlmmBinDeposit): string {
+  const maxUint128 = (1n << 128n) - 1n;
+  if (dep.baseAmount < 0n || dep.baseAmount > maxUint128) {
+    throw new Error('baseAmount must fit in uint128.');
+  }
+  if (dep.quoteAmount < 0n || dep.quoteAmount > maxUint128) {
+    throw new Error('quoteAmount must fit in uint128.');
+  }
+  return (
+    encodeInt24(dep.binId) +
+    padUint256(dep.baseAmount) +
+    padUint256(dep.quoteAmount) +
+    padUint256(dep.minimumShares)
+  );
+}
+
+export function encodeAlmmCreatePosition(params: {
+  pool: string;
+  deposits: AlmmBinDeposit[];
+  recipient: string;
+  deadline: bigint;
+}): `0x${string}` {
+  const { pool, deposits, recipient, deadline } = params;
+  if (!deposits.length) {
+    throw new Error('At least one bin deposit is required.');
+  }
+  const head =
+    padAddress(pool) +
+    padUint256(0x80n) +
+    padAddress(recipient) +
+    padUint256(deadline);
+  const tail =
+    padUint256(BigInt(deposits.length)) +
+    deposits.map(encodeBinDepositTuple).join('');
+  return `${SELECTORS.almmCreatePosition}${head}${tail}` as `0x${string}`;
+}
+
+export function encodeAlmmAddLiquidityToPosition(params: {
+  tokenId: bigint;
+  deposits: AlmmBinDeposit[];
+  deadline: bigint;
+}): `0x${string}` {
+  const { tokenId, deposits, deadline } = params;
+  if (!deposits.length) {
+    throw new Error('At least one bin deposit is required.');
+  }
+  const head =
+    padUint256(tokenId) +
+    padUint256(0x60n) +
+    padUint256(deadline);
+  const tail =
+    padUint256(BigInt(deposits.length)) +
+    deposits.map(encodeBinDepositTuple).join('');
+  return `${SELECTORS.almmAddLiquidityToPosition}${head}${tail}` as `0x${string}`;
+}
+
+export function encodeAlmmRemoveLiquidity(params: {
+  tokenId: bigint;
+  maxBins: number;
+  recipient: string;
+  deadline: bigint;
+}): `0x${string}` {
+  const { tokenId, maxBins, recipient, deadline } = params;
+  if (!Number.isInteger(maxBins) || maxBins < 0 || maxBins > 65535) {
+    throw new Error('maxBins must be an integer between 0 and 65535 (uint16).');
+  }
+  return (
+    `${SELECTORS.almmRemoveLiquidity}` +
+    `${padUint256(tokenId)}` +
+    `${padUint256(BigInt(maxBins))}` +
+    `${padAddress(recipient)}` +
+    `${padUint256(deadline)}`
   ) as `0x${string}`;
 }
 
