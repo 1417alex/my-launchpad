@@ -176,6 +176,37 @@ export function encodeFeeVaultClaim(token: string, recipient: string): `0x${stri
 
 // --- ABI Decoders & Unit Helpers ---
 
+export interface QuoteExactInputResult {
+  amountIn: bigint;
+  amountOut: bigint;
+  amountLeft: bigint;
+  nextSqrtPrice: bigint;
+  fee: bigint;
+}
+
+/**
+ * Strictly decodes `quoteExactInput(uint256,bool)` return payload:
+ * `(tuple(uint256 amountIn, uint256 amountOut, uint256 amountLeft, uint128 nextSqrtPrice) result, uint256 fee)`
+ * All 5 words are flat 32-byte static ABI values (no dynamic offset).
+ */
+export function decodeQuoteExactInput(hex: string): QuoteExactInputResult {
+  const cleaned = hex.trim();
+  const body = cleaned.startsWith('0x') ? cleaned.slice(2) : cleaned;
+  if (body.length < 320 || !/^[0-9a-fA-F]+$/.test(body.slice(0, 320))) {
+    throw new Error(
+      `Invalid quoteExactInput return data: expected at least 5 32-byte ABI words (got ${body.length} hex chars).`,
+    );
+  }
+  const word = (i: number): bigint => BigInt(`0x${body.slice(i * 64, (i + 1) * 64)}`);
+  return {
+    amountIn: word(0),
+    amountOut: word(1),
+    amountLeft: word(2),
+    nextSqrtPrice: word(3),
+    fee: word(4),
+  };
+}
+
 export function decodeUint256(hex: string): bigint {
   const cleaned = hex.trim();
   if (!cleaned || cleaned === '0x') return 0n;

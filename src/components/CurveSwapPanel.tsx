@@ -16,8 +16,10 @@ import {
   LAST_CURVE_ADDRESS_STORAGE_KEY,
   RPC_BUSY_MSG,
   assertAddress,
+  type QuoteExactInputResult,
   curveStatusLabel,
   decodeAddress,
+  decodeQuoteExactInput,
   decodeString,
   decodeUint256,
   encodeAllowance,
@@ -102,7 +104,7 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
   const [wethBalanceRaw, setWethBalanceRaw] = useState<bigint | null>(null);
   const [tokenBalanceRaw, setTokenBalanceRaw] = useState<bigint | null>(null);
 
-  const [quotedOutRaw, setQuotedOutRaw] = useState<bigint | null>(null);
+  const [quoteResult, setQuoteResult] = useState<QuoteExactInputResult | null>(null);
   const [allowanceRaw, setAllowanceRaw] = useState<bigint | null>(null);
 
   const [busy, setBusy] = useState(false);
@@ -152,7 +154,7 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
     async (info: VerifiedCurveInfo, targetSide: 'buy' | 'sell', rawAmt: string, silentIfEmpty = false) => {
       const trimmed = rawAmt.trim();
       if (!trimmed) {
-        setQuotedOutRaw(null);
+        setQuoteResult(null);
         return;
       }
       const reqId = ++quoteReqIdRef.current;
@@ -162,12 +164,12 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
       try {
         amountIn = parseUnits(trimmed, inDecimals);
       } catch {
-        setQuotedOutRaw(null);
+        setQuoteResult(null);
         if (!silentIfEmpty) setErrorMsg('Enter a valid numeric amount.');
         return;
       }
       if (amountIn <= 0n) {
-        setQuotedOutRaw(null);
+        setQuoteResult(null);
         if (!silentIfEmpty) setErrorMsg('Enter an amount greater than 0.');
         return;
       }
@@ -179,8 +181,8 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
       try {
         const quoteHex = await ethCall(info.curveAddr, encodeCurveQuoteExactInput(amountIn, baseForQuote));
         if (reqId !== quoteReqIdRef.current) return;
-        const outRaw = decodeUint256(quoteHex);
-        setQuotedOutRaw(outRaw);
+        const parsed = decodeQuoteExactInput(quoteHex);
+        setQuoteResult(parsed);
 
         if (address) {
           const tokenToCheck = baseForQuote ? info.baseToken : GIWA_WETH_ADDRESS;
@@ -198,11 +200,21 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
 
         const outDecimals = baseForQuote ? 18 : info.baseDecimals;
         const outSymbol = baseForQuote ? 'WETH' : info.baseSymbol;
-        setStatusMsg(`Live quote: ~${formatUnits(outRaw, outDecimals, 10)} ${outSymbol}.`);
-        setErrorMsg(null);
+        const feeSymbol = baseForQuote ? info.baseSymbol : 'WETH';
+        const feeDecimals = baseForQuote ? info.baseDecimals : 18;
+        const summary = `Est. output: ${formatUnits(parsed.amountOut, outDecimals, 6)} ${outSymbol} · Fee: ${formatUnits(parsed.fee, feeDecimals, 10)} ${feeSymbol}`;
+        if (parsed.amountLeft > 0n) {
+          setStatusMsg(summary);
+          setErrorMsg(
+            `Partial fill warning: ${formatUnits(parsed.amountLeft, feeDecimals, 10)} ${feeSymbol} would remain unfilled (allowPartialFill is false, so this swap would revert). Reduce the amount.`,
+          );
+        } else {
+          setStatusMsg(summary);
+          setErrorMsg(null);
+        }
       } catch (err) {
         if (reqId !== quoteReqIdRef.current) return;
-        setQuotedOutRaw(null);
+        setQuoteResult(null);
         const rawMsg = err instanceof Error ? err.message : '';
         if (isRateLimitError(rawMsg)) {
           setErrorMsg(RPC_BUSY_MSG);
@@ -382,7 +394,7 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
   function handleSwitchSide(nextSide: 'buy' | 'sell') {
     if (nextSide === side) return;
     setSide(nextSide);
-    setQuotedOutRaw(null);
+    setQuoteResult(null);
     setAllowanceRaw(null);
     setErrorMsg(null);
     setStatusMsg(null);
@@ -407,7 +419,7 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
     const rawAmt = pct === 100 ? tokenBalanceRaw : (tokenBalanceRaw * BigInt(pct)) / 100n;
     const formatted = formatUnits(rawAmt, curveInfo.baseDecimals, 6);
     setAmountInput(formatted);
-    setQuotedOutRaw(null);
+    setQuoteResult(null);
     setErrorMsg(null);
     void fetchQuote(curveInfo, 'sell', formatted, true);
   }
@@ -546,9 +558,9 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
       const receipt = await waitForReceipt(hash);
       if (!receipt) {
         setStatusMsg('Approval still pending — check explorer.');
-      } else if (receipt.status === '0x0') {
+      } else if (receipt.status !== '0x1') {
         setStatusMsg(null);
-        setErrorMsg('Approve transaction reverted.');
+        setErrorMsg('Approve transaction reverted or did not confirm with status 0x1.');
       } else {
         setAllowanceRaw(amountIn);
         setStatusMsg(`Approved ${amountInput} ${baseForQuote ? info.baseSymbol : 'WETH'} for curve.`);
@@ -588,23 +600,34 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
         throw new Error('Slippage must be between 0 and 5000 bps.');
       }
 
-      let outRaw = quotedOutRaw;
-      if (outRaw === null) {
-        try {
-          const quoteHex = await ethCall(info.curveAddr, encodeCurveQuoteExactInput(amountIn, baseForQuote));
-          outRaw = decodeUint256(quoteHex);
-          setQuotedOutRaw(outRaw);
-        } catch (err) {
-          const rawMsg = err instanceof Error ? err.message : '';
-          throw new Error(
-            isRateLimitError(rawMsg)
-              ? RPC_BUSY_MSG
-              : "Amount exceeds curve's remaining threshold or leaves dust — try a smaller amount.",
-          );
-        }
+      let freshQuote: QuoteExactInputResult;
+      try {
+        const quoteHex = await ethCall(info.curveAddr, encodeCurveQuoteExactInput(amountIn, baseForQuote));
+        freshQuote = decodeQuoteExactInput(quoteHex);
+        setQuoteResult(freshQuote);
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : '';
+        throw new Error(
+          isRateLimitError(rawMsg)
+            ? RPC_BUSY_MSG
+            : "Amount exceeds curve's remaining threshold or leaves dust — try a smaller amount.",
+        );
       }
 
-      const minOut = (outRaw * BigInt(10000 - Math.round(bps))) / 10000n;
+      if (freshQuote.amountLeft > 0n) {
+        const feeDecimals = baseForQuote ? info.baseDecimals : 18;
+        const feeSymbol = baseForQuote ? info.baseSymbol : 'WETH';
+        throw new Error(
+          `Swap would leave ${formatUnits(freshQuote.amountLeft, feeDecimals, 10)} ${feeSymbol} unfilled (allowPartialFill is false). Try a smaller amount.`,
+        );
+      }
+
+      if (freshQuote.amountOut <= 0n) {
+        throw new Error('Quote returned 0 output amount — try a larger amount.');
+      }
+
+      const rawMinOut = (freshQuote.amountOut * BigInt(10000 - Math.round(bps))) / 10000n;
+      const minOut = rawMinOut > 0n ? rawMinOut : 1n;
       const deadline = BigInt(Math.floor(Date.now() / 1000) + 1200);
       const data = encodeCurveSwapExactInput(amountIn, minOut, baseForQuote, false, address, deadline);
 
@@ -727,7 +750,7 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
               onChange={(e) => {
                 if (e.target.value) {
                   setCurveInput(e.target.value);
-                  setQuotedOutRaw(null);
+                  setQuoteResult(null);
                   setAllowanceRaw(null);
                   setErrorMsg(null);
                   setStatusMsg(null);
@@ -775,7 +798,7 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
             value={curveInput}
             onChange={(e) => {
               setCurveInput(e.target.value);
-              setQuotedOutRaw(null);
+              setQuoteResult(null);
               setAllowanceRaw(null);
               setErrorMsg(null);
               setStatusMsg(null);
@@ -828,7 +851,7 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
                       curveInfo.migrationQuoteThreshold,
                     );
                     setAmountInput(safeAmt);
-                    setQuotedOutRaw(null);
+                    setQuoteResult(null);
                     setErrorMsg(null);
                     void fetchQuote(curveInfo, 'buy', safeAmt, true);
                   }}
@@ -874,7 +897,7 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
               value={amountInput}
               onChange={(e) => {
                 setAmountInput(e.target.value);
-                setQuotedOutRaw(null);
+                setQuoteResult(null);
               }}
               className="w-full rounded-lg border border-graphite-100 bg-canvas px-2.5 py-1.5 font-mono text-graphite-900 focus:border-accent-600 focus:outline-none"
             />
@@ -966,6 +989,30 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
         </div>
         <div className="font-mono text-[10px] text-graphite-500">WETH: {shortAddress(GIWA_WETH_ADDRESS)}</div>
       </div>
+
+      {quoteResult && (
+        <div className="rounded-lg border border-graphite-100 bg-canvas p-2.5 font-mono text-[10px] text-graphite-700">
+          <div className="flex flex-wrap justify-between gap-2">
+            <span>
+              Est. output:{' '}
+              <strong>
+                {formatUnits(quoteResult.amountOut, side === 'sell' ? 18 : baseDecimals, 6)}{' '}
+                {side === 'sell' ? 'WETH' : baseSymbol}
+              </strong>
+            </span>
+            <span>
+              Fee: {formatUnits(quoteResult.fee, side === 'sell' ? baseDecimals : 18, 10)}{' '}
+              {side === 'sell' ? baseSymbol : 'WETH'}
+            </span>
+          </div>
+          {quoteResult.amountLeft > 0n && (
+            <div className="mt-1 text-amber-800">
+              Unfilled remainder: {formatUnits(quoteResult.amountLeft, side === 'sell' ? baseDecimals : 18, 10)}{' '}
+              {side === 'sell' ? baseSymbol : 'WETH'} (reduce amount — partial fill disabled)
+            </div>
+          )}
+        </div>
+      )}
 
       {statusMsg && (
         <p className="rounded-lg border border-accent-100 bg-accent-50 p-2 text-[11px] text-graphite-700">
