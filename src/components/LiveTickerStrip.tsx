@@ -2,37 +2,44 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { discoverGiwaLaunches, type DiscoveredLaunch } from '@/lib/discover-giwa-launches';
+import {
+  discoverGiwaLaunches,
+  subscribeDiscoveryState,
+  type DiscoveredLaunch,
+} from '@/lib/discover-giwa-launches';
 import { formatUnits } from '@/lib/ammora-onchain-encoder';
 import { useI18n } from '@/i18n/I18nProvider';
 
 export function LiveTickerStrip() {
   const { t } = useI18n();
   const [launches, setLaunches] = useState<DiscoveredLaunch[]>([]);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    let active = true;
-    discoverGiwaLaunches({ force: false })
-      .then((list) => {
-        if (active) setLaunches(list);
-      })
-      .catch(() => {
-        // ticker stays non-blocking on RPC errors
-      });
-    return () => {
-      active = false;
-    };
+    const unsubscribe = subscribeDiscoveryState((snapshot) => {
+      setLaunches(snapshot.launches);
+      setLoading(snapshot.loading);
+      setError(snapshot.error);
+    });
+    // Triggers the single shared in-flight scan only if cache is stale/empty
+    discoverGiwaLaunches({ force: false }).catch(() => {
+      // error is published via subscribeDiscoveryState
+    });
+    return unsubscribe;
   }, []);
 
   if (launches.length === 0) {
     return (
-      <div className="border-b border-graphite-100 bg-surface/60 px-4 py-1.5 text-[11px] text-graphite-500">
-        <div className="mx-auto flex max-w-7xl items-center gap-2">
-          <span className="inline-flex items-center gap-1 rounded bg-accent-50 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-accent-600">
+      <div className="border-b border-graphite-100 bg-surface/60 px-4 py-2 text-xs sm:px-6 xl:px-10 text-graphite-500">
+        <div className="mx-auto flex max-w-[1720px] items-center gap-2">
+          <span className="inline-flex items-center gap-1 rounded bg-accent-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-accent-600">
             <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent-600" />
             {t.discover.tickerLive}
           </span>
-          <span>{t.discover.tickerEmpty}</span>
+          <span className={error ? 'text-amber-500' : undefined}>
+            {error ? error : loading ? t.discover.scanning : t.discover.tickerEmpty}
+          </span>
         </div>
       </div>
     );
@@ -42,9 +49,9 @@ export function LiveTickerStrip() {
   const trackItems = launches.length >= 3 ? [...launches, ...launches] : [...launches, ...launches, ...launches, ...launches];
 
   return (
-    <div className="overflow-hidden border-b border-graphite-100 bg-surface/70 py-1.5 text-[11px]">
-      <div className="mx-auto flex max-w-7xl items-center gap-3 px-4">
-        <span className="inline-flex shrink-0 items-center gap-1 rounded bg-accent-50 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-accent-600">
+    <div className="overflow-hidden border-b border-graphite-100 bg-surface/70 py-2 text-xs">
+      <div className="mx-auto flex max-w-[1720px] items-center gap-3 px-4 sm:px-6 xl:px-10">
+        <span className="inline-flex shrink-0 items-center gap-1 rounded bg-accent-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-accent-600">
           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent-600" />
           {t.discover.tickerLive}
         </span>

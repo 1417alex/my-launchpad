@@ -45,6 +45,23 @@ html[data-theme='light'] {
   --brand-muted: #646877;
 }
 
+/* Smooth responsive root scaling so 2K / ultrawide monitors read crisply */
+html {
+  font-size: 16px;
+}
+
+@media (min-width: 1536px) {
+  html {
+    font-size: 17px;
+  }
+}
+
+@media (min-width: 1920px) {
+  html {
+    font-size: 18px;
+  }
+}
+
 body {
   background-color: var(--brand-bg);
   color: var(--brand-text);

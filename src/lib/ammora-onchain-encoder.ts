@@ -562,6 +562,7 @@ export function curveStatusLabel(status: number): string {
 
 const RPC_MIN_GAP_MS = 220;
 const RPC_RETRY_BACKOFF_MS = 900;
+const RPC_REQUEST_TIMEOUT_MS = 12_000;
 
 let rpcQueue: Promise<void> = Promise.resolve();
 let lastRpcAt = 0;
@@ -588,16 +589,34 @@ export function queuedRpcPost<T>(
       }
       lastRpcAt = Date.now();
 
-      const res = await fetch(rpcUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: Date.now() + Math.floor(Math.random() * 1000),
-          method,
-          params,
-        }),
-      });
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timeoutId = controller
+        ? setTimeout(() => controller.abort(), RPC_REQUEST_TIMEOUT_MS)
+        : null;
+      let res: Response;
+      try {
+        res = await fetch(rpcUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller?.signal,
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: Date.now() + Math.floor(Math.random() * 1000),
+            method,
+            params,
+          }),
+        });
+      } catch (fetchErr) {
+        const isAbort =
+          (fetchErr as { name?: string })?.name === 'AbortError' ||
+          /abort|timeout/i.test(fetchErr instanceof Error ? fetchErr.message : String(fetchErr ?? ''));
+        if (isAbort) {
+          throw new Error(`GIWA RPC timeout after ${Math.round(RPC_REQUEST_TIMEOUT_MS / 1000)}s (${method}).`);
+        }
+        throw fetchErr;
+      } finally {
+        if (timeoutId !== null) clearTimeout(timeoutId);
+      }
 
       if (res.status === 429) {
         if (attempt === 0) {
@@ -682,9 +701,10 @@ export async function ethCall(
   to: string,
   data: `0x${string}`,
   rpcUrl: string = GIWA_SEPOLIA_RPC_URL,
+  preferPublicRpc = false,
 ): Promise<`0x${string}`> {
   const target = assertAddress(to, 'Contract address');
-  const eth = getWindowEthereum();
+  const eth = preferPublicRpc ? null : getWindowEthereum();
   if (eth) {
     try {
       const res = (await eth.request({

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { DICTIONARIES } from '@/i18n/dictionaries';
 import { LOCALE_OPTIONS, type Locale, type TranslationDict } from '@/i18n/types';
 
@@ -45,7 +45,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     document.documentElement.dir = dir;
   }, []);
 
-  const setLocale = (next: Locale) => {
+  const setLocale = useCallback((next: Locale) => {
     setLocaleState(next);
     const dir = next === 'ar' ? 'rtl' : 'ltr';
     document.documentElement.lang = next;
@@ -55,20 +55,23 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // ignore storage errors
     }
-  };
+  }, []);
 
   const dir: 'ltr' | 'rtl' = locale === 'ar' ? 'rtl' : 'ltr';
 
+  const value = useMemo<I18nContextValue>(
+    () => ({
+      locale,
+      setLocale,
+      dir,
+      isRtl: dir === 'rtl',
+      t: DICTIONARIES[locale],
+    }),
+    [locale, setLocale, dir],
+  );
+
   return (
-    <I18nContext.Provider
-      value={{
-        locale,
-        setLocale,
-        dir,
-        isRtl: dir === 'rtl',
-        t: DICTIONARIES[locale],
-      }}
-    >
+    <I18nContext.Provider value={value}>
       {children}
     </I18nContext.Provider>
   );

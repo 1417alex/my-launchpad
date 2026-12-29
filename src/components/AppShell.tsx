@@ -56,30 +56,30 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     <div className="flex min-h-screen flex-col bg-canvas text-graphite-900">
       {/* Sleek trading-terminal top header */}
       <header className="sticky top-0 z-30 border-b border-graphite-100 bg-surface/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-          <Link href="/" className="flex items-center gap-3">
+        <div className="mx-auto flex max-w-[1720px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 xl:px-10">
+          <Link href="/" className="flex items-center gap-3.5">
             <img
               src={BRAND_CONFIG.logoSrc}
               alt={BRAND_CONFIG.logoAlt}
-              className="h-9 w-9 rounded-xl bg-white object-cover ring-1 ring-graphite-100"
+              className="h-10 w-10 rounded-xl bg-white object-cover ring-1 ring-graphite-100"
             />
             <div>
-              <div className="text-sm font-semibold tracking-tight text-graphite-900">{displayName}</div>
-              <div dir="ltr" className="text-[11px] text-graphite-500">
+              <div className="text-base font-semibold tracking-tight text-graphite-900">{displayName}</div>
+              <div dir="ltr" className="text-xs text-graphite-500">
                 {t.header.network}
               </div>
             </div>
           </Link>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
             {/* Language switcher */}
-            <label className="inline-flex items-center gap-1.5 rounded-lg border border-graphite-100 bg-canvas px-2 py-1.5 text-xs text-graphite-700">
-              <Globe className="h-3.5 w-3.5 shrink-0 text-graphite-500" />
+            <label className="inline-flex items-center gap-2 rounded-lg border border-graphite-100 bg-canvas px-2.5 py-2 text-xs sm:text-sm text-graphite-700">
+              <Globe className="h-4 w-4 shrink-0 text-graphite-500" />
               <select
                 aria-label={t.header.language}
                 value={locale}
                 onChange={(e) => setLocale(e.target.value as Locale)}
-                className="bg-transparent text-xs font-medium text-graphite-900 focus:outline-none"
+                className="bg-transparent text-xs sm:text-sm font-medium text-graphite-900 focus:outline-none"
               >
                 {LOCALE_OPTIONS.map((opt) => (
                   <option key={opt.code} value={opt.code} className="bg-surface text-graphite-900">
@@ -94,9 +94,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               type="button"
               onClick={toggleTheme}
               title={theme === 'dark' ? t.header.lightMode : t.header.darkMode}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-graphite-100 bg-canvas px-2.5 py-1.5 text-xs font-medium text-graphite-700 transition hover:border-accent-600 hover:text-accent-600"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-graphite-100 bg-canvas px-3 py-2 text-xs sm:text-sm font-medium text-graphite-700 transition hover:border-accent-600 hover:text-accent-600"
             >
-              {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
               <span className="hidden sm:inline">
                 {theme === 'dark' ? t.header.lightMode : t.header.darkMode}
               </span>
@@ -106,7 +106,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
             <Link
               href="/create"
-              className="rounded-lg bg-accent-600 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-accent-500"
+              className="rounded-lg bg-accent-600 px-4 py-2 text-xs sm:text-sm font-medium text-white transition hover:bg-accent-500"
             >
               {t.header.createToken}
             </Link>
@@ -117,14 +117,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Live scrolling ticker strip */}
       <LiveTickerStrip />
 
-      <div className="mx-auto grid w-full max-w-7xl flex-1 grid-cols-1 gap-6 px-4 py-6 lg:grid-cols-[224px_1fr]">
+      <div className="mx-auto grid w-full max-w-[1720px] flex-1 grid-cols-1 gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[256px_1fr] xl:grid-cols-[288px_1fr] xl:gap-8 xl:px-10">
         {/* Focused trading-terminal sidebar */}
         <aside className="space-y-4">
-          <nav className="rounded-xl border border-graphite-100 bg-surface p-2">
-            <div className="px-2.5 pb-1.5 pt-1 text-[10px] font-semibold uppercase tracking-wider text-graphite-500">
+          <nav className="rounded-xl border border-graphite-100 bg-surface p-3">
+            <div className="px-3 pb-2 pt-1 text-[11px] font-semibold uppercase tracking-wider text-graphite-500">
               {t.nav.sectionTitle}
             </div>
-            <ul className="space-y-0.5">
+            <ul className="space-y-1">
               {navItems.map((item) => {
                 const active = item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
                 const Icon = item.icon;
@@ -132,7 +132,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <li key={item.href}>
                     <Link
                       href={item.href}
-                      className={`flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium transition ${
+                      className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition ${
                         active
                           ? 'bg-accent-50 text-accent-600 ring-1 ring-accent-100'
                           : 'text-graphite-700 hover:bg-canvas hover:text-graphite-900'
@@ -148,19 +148,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </nav>
 
           {socialItems.length > 0 && (
-            <div className="rounded-xl border border-graphite-100 bg-surface p-3.5 text-xs">
-              <div className="mb-2 font-semibold text-graphite-900">{t.nav.linksTitle}</div>
-              <ul className="space-y-1.5">
+            <div className="rounded-xl border border-graphite-100 bg-surface p-4 text-sm">
+              <div className="mb-2.5 font-semibold text-graphite-900">{t.nav.linksTitle}</div>
+              <ul className="space-y-2">
                 {socialItems.map((link) => (
                   <li key={link.label}>
                     <a
                       href={link.href}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 text-graphite-500 transition hover:text-accent-600"
+                      className="inline-flex items-center gap-1.5 text-xs sm:text-sm text-graphite-500 transition hover:text-accent-600"
                     >
                       <span>{link.label}</span>
-                      <ExternalLink className="h-3 w-3" />
+                      <ExternalLink className="h-3.5 w-3.5" />
                     </a>
                   </li>
                 ))}
@@ -174,7 +174,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Compact white-label footer */}
       <footer className="border-t border-graphite-100 bg-surface/60">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-4 text-[11px] text-graphite-500">
+        <div className="mx-auto flex max-w-[1720px] flex-wrap items-center justify-between gap-3 px-4 py-5 text-xs text-graphite-500 sm:px-6 xl:px-10">
           <span>
             <strong className="text-graphite-700">{displayName}</strong> · {t.header.footerTag}
           </span>

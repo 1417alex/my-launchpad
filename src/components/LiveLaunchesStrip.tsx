@@ -5,7 +5,11 @@ import Link from 'next/link';
 import { Activity, ExternalLink, RefreshCw, Search, Share2, Trophy } from 'lucide-react';
 import { BRAND_CONFIG } from '@/config/brand';
 import { formatUnits } from '@/lib/ammora-onchain-encoder';
-import { discoverGiwaLaunches, type DiscoveredLaunch } from '@/lib/discover-giwa-launches';
+import {
+  discoverGiwaLaunches,
+  subscribeDiscoveryState,
+  type DiscoveredLaunch,
+} from '@/lib/discover-giwa-launches';
 import { buildShareOnXUrl } from '@/lib/social';
 import { shortAddress } from '@/lib/wallet';
 import { useI18n } from '@/i18n/I18nProvider';
@@ -15,27 +19,28 @@ type StatusFilter = 'all' | 'active' | 'ready' | 'migrated';
 export function LiveLaunchesStrip() {
   const { t } = useI18n();
   const [launches, setLaunches] = useState<DiscoveredLaunch[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [scannedBlocks, setScannedBlocks] = useState<number>(0);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<StatusFilter>('all');
 
-  const load = useCallback(async (force = false) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const list = await discoverGiwaLaunches({ force });
-      setLaunches(list);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not scan GIWA Sepolia factory logs.');
-    } finally {
-      setLoading(false);
-    }
+  const triggerRefresh = useCallback((force: boolean) => {
+    discoverGiwaLaunches({ force }).catch(() => {
+      // errors are published through subscribeDiscoveryState
+    });
   }, []);
 
   useEffect(() => {
-    void load(false);
-  }, [load]);
+    const unsubscribe = subscribeDiscoveryState((snapshot) => {
+      setLaunches(snapshot.launches);
+      setLoading(snapshot.loading);
+      setError(snapshot.error);
+      setScannedBlocks(snapshot.scannedBlocks);
+    });
+    triggerRefresh(false);
+    return unsubscribe;
+  }, [triggerRefresh]);
 
   const stats = useMemo(() => {
     let activeCount = 0;
@@ -98,56 +103,56 @@ export function LiveLaunchesStrip() {
   return (
     <div className="space-y-5">
       {/* Live Hero Metrics Bar */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-        <div className="rounded-xl border border-graphite-100 bg-surface p-3.5">
-          <div className="text-[11px] text-graphite-500">{t.discover.statLiveCurves}</div>
-          <div dir="ltr" className="mt-1 font-mono text-xl font-semibold text-graphite-900">
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
+        <div className="rounded-xl border border-graphite-100 bg-surface p-4 lg:p-5">
+          <div className="text-xs text-graphite-500">{t.discover.statLiveCurves}</div>
+          <div dir="ltr" className="mt-1.5 font-mono text-2xl font-semibold text-graphite-900 xl:text-3xl">
             {stats.total}
           </div>
         </div>
-        <div className="rounded-xl border border-graphite-100 bg-surface p-3.5">
-          <div className="text-[11px] text-graphite-500">{t.discover.statActive}</div>
-          <div dir="ltr" className="mt-1 font-mono text-xl font-semibold text-amber-500">
+        <div className="rounded-xl border border-graphite-100 bg-surface p-4 lg:p-5">
+          <div className="text-xs text-graphite-500">{t.discover.statActive}</div>
+          <div dir="ltr" className="mt-1.5 font-mono text-2xl font-semibold text-amber-500 xl:text-3xl">
             {stats.activeCount}
           </div>
         </div>
-        <div className="rounded-xl border border-graphite-100 bg-surface p-3.5">
-          <div className="text-[11px] text-graphite-500">{t.discover.statReady}</div>
-          <div dir="ltr" className="mt-1 font-mono text-xl font-semibold text-emerald-500">
+        <div className="rounded-xl border border-graphite-100 bg-surface p-4 lg:p-5">
+          <div className="text-xs text-graphite-500">{t.discover.statReady}</div>
+          <div dir="ltr" className="mt-1.5 font-mono text-2xl font-semibold text-emerald-500 xl:text-3xl">
             {stats.readyCount}
           </div>
         </div>
-        <div className="rounded-xl border border-graphite-100 bg-surface p-3.5">
-          <div className="text-[11px] text-graphite-500">{t.discover.statMigrated}</div>
-          <div dir="ltr" className="mt-1 font-mono text-xl font-semibold text-accent-600">
+        <div className="rounded-xl border border-graphite-100 bg-surface p-4 lg:p-5">
+          <div className="text-xs text-graphite-500">{t.discover.statMigrated}</div>
+          <div dir="ltr" className="mt-1.5 font-mono text-2xl font-semibold text-accent-600 xl:text-3xl">
             {stats.migratedCount}
           </div>
         </div>
-        <div className="col-span-2 rounded-xl border border-graphite-100 bg-surface p-3.5 sm:col-span-1">
-          <div className="text-[11px] text-graphite-500">{t.discover.statTotalReserve}</div>
-          <div dir="ltr" className="mt-1 font-mono text-lg font-semibold text-graphite-900">
+        <div className="col-span-2 rounded-xl border border-graphite-100 bg-surface p-4 sm:col-span-1 lg:p-5">
+          <div className="text-xs text-graphite-500">{t.discover.statTotalReserve}</div>
+          <div dir="ltr" className="mt-1.5 font-mono text-xl font-semibold text-graphite-900 xl:text-2xl">
             {formatUnits(stats.totalReserve, 18, 4)} WETH
           </div>
         </div>
       </div>
 
       {/* Main Grid: Token Cards + Side Panels (Pulse, Leaderboard, X Community) */}
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1fr_300px]">
-        <section className="space-y-4 rounded-xl border border-graphite-100 bg-surface p-4">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1fr_340px]">
+        <section className="space-y-4 rounded-xl border border-graphite-100 bg-surface p-4 lg:p-5">
           {/* Search, Filters & Refresh */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="relative min-w-[220px] flex-1">
-              <Search className="pointer-events-none absolute top-2.5 start-3 h-3.5 w-3.5 text-graphite-500" />
+            <div className="relative min-w-[240px] flex-1">
+              <Search className="pointer-events-none absolute top-3 start-3 h-4 w-4 text-graphite-500" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={t.discover.searchPlaceholder}
-                className="w-full rounded-lg border border-graphite-100 bg-canvas py-2 pe-3 ps-8 text-xs text-graphite-900 placeholder:text-graphite-500"
+                className="w-full rounded-lg border border-graphite-100 bg-canvas py-2.5 pe-3 ps-9 text-xs sm:text-sm text-graphite-900 placeholder:text-graphite-500"
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-2">
               {(
                 [
                   ['all', t.discover.filterAll],
@@ -160,7 +165,7 @@ export function LiveLaunchesStrip() {
                   key={key}
                   type="button"
                   onClick={() => setFilter(key)}
-                  className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition ${
+                  className={`rounded-lg px-3 py-2 text-xs font-medium transition ${
                     filter === key
                       ? 'bg-accent-600 text-white'
                       : 'border border-graphite-100 bg-canvas text-graphite-700 hover:border-accent-600 hover:text-accent-600'
@@ -173,19 +178,30 @@ export function LiveLaunchesStrip() {
               <button
                 type="button"
                 disabled={loading}
-                onClick={() => void load(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-graphite-100 bg-canvas px-2.5 py-1.5 text-[11px] font-medium text-graphite-700 transition hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
+                onClick={() => triggerRefresh(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-graphite-100 bg-canvas px-3 py-2 text-xs font-medium text-graphite-700 transition hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
               >
-                <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
-                {loading ? t.discover.scanning : t.discover.refresh}
+                <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+                {loading
+                  ? scannedBlocks > 0
+                    ? `${t.discover.scanning} (${scannedBlocks.toLocaleString()})`
+                    : t.discover.scanning
+                  : t.discover.refresh}
               </button>
             </div>
           </div>
 
           {error && (
-            <p className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
-              {error}
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
+              <span>{error}</span>
+              <button
+                type="button"
+                onClick={() => triggerRefresh(true)}
+                className="shrink-0 rounded border border-amber-300 bg-white px-2 py-0.5 font-medium text-amber-900 hover:bg-amber-100"
+              >
+                {t.discover.refresh}
+              </button>
+            </div>
           )}
 
           {!loading && !error && filtered.length === 0 && (
@@ -289,12 +305,12 @@ export function LiveLaunchesStrip() {
         {/* Right Side Column: Pulse, Leaderboard, Official X Community */}
         <div className="space-y-4">
           {/* Pulse live feed */}
-          <section className="space-y-3 rounded-xl border border-graphite-100 bg-surface p-4 text-xs">
-            <div className="flex items-center gap-2">
+          <section className="space-y-3 rounded-xl border border-graphite-100 bg-surface p-4 lg:p-5 text-xs sm:text-sm">
+            <div className="flex items-center gap-2.5">
               <Activity className="h-4 w-4 text-accent-600" />
               <div>
                 <h3 className="font-semibold text-graphite-900">{t.discover.pulseTitle}</h3>
-                <p className="text-[10px] text-graphite-500">{t.discover.pulseSubtitle}</p>
+                <p className="text-xs text-graphite-500">{t.discover.pulseSubtitle}</p>
               </div>
             </div>
             {pulseItems.length === 0 ? (
@@ -331,12 +347,12 @@ export function LiveLaunchesStrip() {
           </section>
 
           {/* Curve Leaderboard (100% live on-chain reserve) */}
-          <section className="space-y-3 rounded-xl border border-graphite-100 bg-surface p-4 text-xs">
-            <div className="flex items-center gap-2">
+          <section className="space-y-3 rounded-xl border border-graphite-100 bg-surface p-4 lg:p-5 text-xs sm:text-sm">
+            <div className="flex items-center gap-2.5">
               <Trophy className="h-4 w-4 text-amber-500" />
               <div>
                 <h3 className="font-semibold text-graphite-900">{t.discover.leaderboardTitle}</h3>
-                <p className="text-[10px] text-graphite-500">{t.discover.leaderboardSubtitle}</p>
+                <p className="text-xs text-graphite-500">{t.discover.leaderboardSubtitle}</p>
               </div>
             </div>
             {leaderboard.length === 0 ? (
@@ -370,22 +386,22 @@ export function LiveLaunchesStrip() {
           </section>
 
           {/* Official X Community card (zero third-party embed scripts) */}
-          <section className="space-y-2.5 rounded-xl border border-accent-100 bg-accent-50/60 p-4 text-xs">
+          <section className="space-y-3 rounded-xl border border-accent-100 bg-accent-50/60 p-4 lg:p-5 text-xs sm:text-sm">
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-semibold text-graphite-900">{t.discover.xCommunityTitle}</h3>
-              <span dir="ltr" className="font-mono text-[10px] text-accent-600">
+              <span dir="ltr" className="font-mono text-xs text-accent-600">
                 {BRAND_CONFIG.twitterHandle || 'X'}
               </span>
             </div>
-            <p className="text-[11px] text-graphite-500">{t.discover.xCommunityDesc}</p>
+            <p className="text-xs text-graphite-500">{t.discover.xCommunityDesc}</p>
             <a
               href={BRAND_CONFIG.twitterUrl || 'https://x.com'}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent-600 px-3 py-2 text-[11px] font-medium text-white transition hover:bg-accent-500"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent-600 px-3.5 py-2.5 text-xs font-medium text-white transition hover:bg-accent-500"
             >
               {t.discover.followOnX}
-              <ExternalLink className="h-3 w-3" />
+              <ExternalLink className="h-3.5 w-3.5" />
             </a>
           </section>
         </div>
