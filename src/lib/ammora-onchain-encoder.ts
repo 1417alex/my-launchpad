@@ -10,6 +10,7 @@ export const GIWA_SEPOLIA_RPC_URL = 'https://sepolia-rpc.giwa.io';
 export const GIWA_SEPOLIA_EXPLORER_BASE = 'https://sepolia-explorer.giwa.io';
 export const GIWA_WETH_ADDRESS = '0x4200000000000000000000000000000000000006' as `0x${string}`;
 export const FEE_VAULT_ADDRESS = '0x414Be4a093fDFd7292dCa95C4D6fdD3905Ee6800' as `0x${string}`;
+export const AMMORA_GIWA_YIELD_VAULT_FACTORY = '0x9f37ab9afba33ca28ea28327f0946343ee301c7f' as `0x${string}`;
 
 export const LAST_CURVE_ADDRESS_STORAGE_KEY = 'my_launchpad_last_curve_address';
 export const LAST_TOKEN_ADDRESS_STORAGE_KEY = 'my_launchpad_last_token_address';
@@ -52,6 +53,15 @@ export const SELECTORS = {
   aStakeWithdrawUnstake: '0xac964697',
   aStakeCancelUnstake: '0x2b187b2b',
   aStakeClaim: '0x1e83409a',
+  // Ammora AYVaultFactory & AYVault
+  ayVaultCreate: '0xd60a0bc2',
+  ayVaultAsset: '0x38d52e0f',
+  ayVaultTotalAssets: '0x01e1d114',
+  ayVaultIdleAssets: '0xe16b03a3',
+  ayVaultPreviewDeposit: '0xef8b30f7',
+  ayVaultPreviewRedeem: '0x4cdad506',
+  ayVaultDeposit: '0xbc157ac1',
+  ayVaultRedeem: '0x54a52451',
 } as const;
 
 export type CurveReadFn =
@@ -237,6 +247,99 @@ export function decodeUint256Pair(hex: string): [bigint, bigint] {
     return [0n, 0n];
   }
   return [BigInt(`0x${body.slice(0, 64)}`), BigInt(`0x${body.slice(64, 128)}`)];
+}
+
+// --- Ammora AYVaultFactory & AYVault Encoders ---
+
+export type AYVaultReadSelector =
+  | typeof SELECTORS.ayVaultAsset
+  | typeof SELECTORS.ayVaultTotalAssets
+  | typeof SELECTORS.ayVaultIdleAssets;
+
+export function encodeAYVaultRead(selector: AYVaultReadSelector): `0x${string}` {
+  return selector as `0x${string}`;
+}
+
+export function encodeAYVaultPreviewDeposit(assets: bigint): `0x${string}` {
+  return `${SELECTORS.ayVaultPreviewDeposit}${padUint256(assets)}` as `0x${string}`;
+}
+
+export function encodeAYVaultPreviewRedeem(shares: bigint): `0x${string}` {
+  return `${SELECTORS.ayVaultPreviewRedeem}${padUint256(shares)}` as `0x${string}`;
+}
+
+export function encodeAYVaultDeposit(
+  assets: bigint,
+  receiver: string,
+  minShares: bigint,
+): `0x${string}` {
+  return `${SELECTORS.ayVaultDeposit}${padUint256(assets)}${padAddress(receiver)}${padUint256(minShares)}` as `0x${string}`;
+}
+
+export function encodeAYVaultRedeem(
+  shares: bigint,
+  receiver: string,
+  owner: string,
+  minAssets: bigint,
+  maxStrategies: number = 16,
+): `0x${string}` {
+  if (!Number.isInteger(maxStrategies) || maxStrategies < 0 || maxStrategies > 255) {
+    throw new Error('maxStrategies must be an integer between 0 and 255 (uint8).');
+  }
+  return (
+    `${SELECTORS.ayVaultRedeem}` +
+    `${padUint256(shares)}` +
+    `${padAddress(receiver)}` +
+    `${padAddress(owner)}` +
+    `${padUint256(minAssets)}` +
+    `${padUint256(BigInt(maxStrategies))}`
+  ) as `0x${string}`;
+}
+
+export function encodeAYVaultFactoryCreateVault(params: {
+  asset: string;
+  operator: string;
+  guardian: string;
+  feeRecipient: string;
+  performanceFeeBps: number;
+  unlockSeconds: number;
+  saltHex32?: string;
+}): `0x${string}` {
+  const {
+    asset,
+    operator,
+    guardian,
+    feeRecipient,
+    performanceFeeBps,
+    unlockSeconds,
+    saltHex32,
+  } = params;
+  if (!Number.isInteger(performanceFeeBps) || performanceFeeBps < 0 || performanceFeeBps > 65535) {
+    throw new Error('performanceFeeBps must be an integer between 0 and 65535 (uint16).');
+  }
+  if (!Number.isInteger(unlockSeconds) || unlockSeconds < 0 || unlockSeconds > 0xffffffff) {
+    throw new Error('unlockSeconds must be a valid uint32 integer.');
+  }
+  let saltBody: string;
+  if (saltHex32 && saltHex32.trim()) {
+    const cleaned = saltHex32.trim().startsWith('0x') ? saltHex32.trim().slice(2) : saltHex32.trim();
+    if (!/^[0-9a-fA-F]{64}$/.test(cleaned)) {
+      throw new Error('saltHex32 must be a 32-byte (64 hex char) value.');
+    }
+    saltBody = cleaned.toLowerCase();
+  } else {
+    saltBody = '0'.repeat(64);
+  }
+  return (
+    `${SELECTORS.ayVaultCreate}` +
+    `${padAddress(asset)}` +
+    `${padAddress(operator)}` +
+    `${padAddress(guardian)}` +
+    `${padAddress(feeRecipient)}` +
+    `${padUint256(BigInt(performanceFeeBps))}` +
+    `${padUint256(BigInt(unlockSeconds))}` +
+    `${saltBody}`
+  ) as `0x${string}`;
 }
 
 // --- ABI Decoders & Unit Helpers ---
