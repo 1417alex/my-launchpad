@@ -32,9 +32,10 @@ export const GIWA_LAUNCH_FACTORY_ADDRESS =
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 const CACHE_STORAGE_KEY = 'my_launchpad_discovered_launches_cache_v1';
 const CACHE_TTL_MS = 300_000; // 5 minutes
-const DEFAULT_SCAN_BLOCKS = 50_000n;
+const DEFAULT_SCAN_BLOCKS = 25_000n;
 const PRIMARY_CHUNK_SIZE = 5_000n;
 const FALLBACK_CHUNK_SIZE = 2_000n;
+const MAX_DISCOVERED_CURVES = 100;
 const MAX_CONSECUTIVE_CHUNK_FAILURES = 3;
 
 export interface DiscoveredLaunch {
@@ -362,7 +363,7 @@ async function runDiscoveryScan(scanBlocks: bigint, rpcUrl: string): Promise<Dis
   let lastError: string | null = null;
   let scannedSoFar = 0n;
 
-  while (cursor > minBlock) {
+  while (cursor > minBlock && discoveredMap.size < MAX_DISCOVERED_CURVES) {
     const fromPrimary = cursor >= PRIMARY_CHUNK_SIZE ? cursor - PRIMARY_CHUNK_SIZE + 1n : 0n;
     const clampedFrom = fromPrimary < minBlock ? minBlock : fromPrimary;
 
@@ -402,6 +403,9 @@ async function runDiscoveryScan(scanBlocks: bigint, rpcUrl: string): Promise<Dis
         (a, b) => b.blockNumber - a.blockNumber,
       );
       for (const cand of sortedChunk) {
+        if (discoveredMap.size >= MAX_DISCOVERED_CURVES) {
+          break;
+        }
         const key = cand.addr.toLowerCase();
         checkedCandidates.add(key);
         try {
@@ -413,6 +417,9 @@ async function runDiscoveryScan(scanBlocks: bigint, rpcUrl: string): Promise<Dis
       }
     }
 
+    if (discoveredMap.size >= MAX_DISCOVERED_CURVES) {
+      break;
+    }
     if (consecutiveFailures >= MAX_CONSECUTIVE_CHUNK_FAILURES) {
       break;
     }

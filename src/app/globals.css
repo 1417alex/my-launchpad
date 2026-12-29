@@ -83,7 +83,7 @@ body {
 .ticker-track {
   display: flex;
   width: max-content;
-  animation: tickerScroll 36s linear infinite;
+  animation: tickerScroll 55s linear infinite;
 }
 
 .ticker-track:hover {
