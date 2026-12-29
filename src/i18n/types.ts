@@ -1,0 +1,108 @@
+export type Locale = 'en' | 'ru' | 'zh' | 'ko' | 'ja' | 'ar' | 'es' | 'pt';
+
+export interface LocaleOption {
+  code: Locale;
+  label: string;
+  dir: 'ltr' | 'rtl';
+}
+
+export const LOCALE_OPTIONS: ReadonlyArray<LocaleOption> = [
+  { code: 'en', label: 'English', dir: 'ltr' },
+  { code: 'ru', label: 'Русский', dir: 'ltr' },
+  { code: 'zh', label: '中文', dir: 'ltr' },
+  { code: 'ko', label: '한국어', dir: 'ltr' },
+  { code: 'ja', label: '日本語', dir: 'ltr' },
+  { code: 'ar', label: 'العربية', dir: 'rtl' },
+  { code: 'es', label: 'Español', dir: 'ltr' },
+  { code: 'pt', label: 'Português', dir: 'ltr' },
+];
+
+export interface TranslationDict {
+  nav: {
+    discover: string;
+    create: string;
+    swap: string;
+    liquidity: string;
+    staking: string;
+    claims: string;
+    docs: string;
+    sectionTitle: string;
+    linksTitle: string;
+  };
+  header: {
+    network: string;
+    createToken: string;
+    lightMode: string;
+    darkMode: string;
+    language: string;
+    footerTag: string;
+  };
+  status: {
+    active: string;
+    ready: string;
+    migrated: string;
+    unknown: string;
+  };
+  discover: {
+    heroTitle: string;
+    heroSubtitle: string;
+    openSwap: string;
+    ethStaking: string;
+    statLiveCurves: string;
+    statActive: string;
+    statReady: string;
+    statMigrated: string;
+    statTotalReserve: string;
+    searchPlaceholder: string;
+    filterAll: string;
+    refresh: string;
+    scanning: string;
+    emptyState: string;
+    launchLink: string;
+    trade: string;
+    liquidityBtn: string;
+    shareOnX: string;
+    reserveProgress: string;
+    pulseTitle: string;
+    pulseSubtitle: string;
+    leaderboardTitle: string;
+    leaderboardSubtitle: string;
+    xCommunityTitle: string;
+    xCommunityDesc: string;
+    followOnX: string;
+    tickerLive: string;
+    tickerEmpty: string;
+  };
+  swap: {
+    title: string;
+    subtitle: string;
+    liquidityLink: string;
+    shareOnX: string;
+    customCurveLabel: string;
+    customCurvePlaceholder: string;
+  };
+  create: {
+    title: string;
+    subtitle: string;
+    twitterLabel: string;
+    twitterPlaceholder: string;
+    shareLaunchX: string;
+  };
+  liquidity: {
+    title: string;
+    subtitle: string;
+  };
+  staking: {
+    title: string;
+    subtitle: string;
+  };
+  claims: {
+    title: string;
+    subtitle: string;
+  };
+  docs: {
+    title: string;
+    subtitle: string;
+    sections: Array<{ title: string; body: string }>;
+  };
+}

@@ -9,20 +9,20 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        canvas: '#F8F8FA',
-        surface: '#FFFFFF',
+        canvas: 'rgb(var(--c-canvas) / <alpha-value>)',
+        surface: 'rgb(var(--c-surface) / <alpha-value>)',
         graphite: {
-          900: '#1C1D22',
-          700: '#3E414C',
-          500: '#646877',
-          300: '#B5B8C5',
-          100: '#ECEEF3',
+          900: 'rgb(var(--c-graphite-900) / <alpha-value>)',
+          700: 'rgb(var(--c-graphite-700) / <alpha-value>)',
+          500: 'rgb(var(--c-graphite-500) / <alpha-value>)',
+          300: 'rgb(var(--c-graphite-300) / <alpha-value>)',
+          100: 'rgb(var(--c-graphite-100) / <alpha-value>)',
         },
         accent: {
-          600: '#6D4AFF',
-          500: '#7C5CFF',
-          100: '#F1EEFF',
-          50: '#F8F6FF',
+          600: 'rgb(var(--c-accent-600) / <alpha-value>)',
+          500: 'rgb(var(--c-accent-500) / <alpha-value>)',
+          100: 'rgb(var(--c-accent-100) / <alpha-value>)',
+          50: 'rgb(var(--c-accent-50) / <alpha-value>)',
         },
       },
       fontFamily: {

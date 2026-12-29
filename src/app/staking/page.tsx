@@ -12,6 +12,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { useWallet } from '@/components/WalletProvider';
+import { useI18n } from '@/i18n/I18nProvider';
 import { getExplorerAddressUrl, getExplorerTxUrl } from '@/config/chain';
 import {
   AMMORA_GIWA_YIELD_VAULT_FACTORY,
@@ -199,6 +200,7 @@ async function readTokenMeta(
 
 export default function StakingPage() {
   const { address, isOnGiwaSepolia, connect, switchToGiwa } = useWallet();
+  const { t } = useI18n();
 
   // --- ETH <-> WETH Vault state ---
   const [ethBalanceRaw, setEthBalanceRaw] = useState<bigint | null>(null);
@@ -1127,11 +1129,8 @@ export default function StakingPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-graphite-900">ETH Vault & Staking</h1>
-        <p className="mt-1 text-sm text-graphite-500">
-          Wrap/unwrap ETH ↔ WETH, create or deposit into your Liberty WETH Yield Vault (<code>AYVault</code>), or
-          manage an Ammora AStake vault on GIWA Sepolia.
-        </p>
+        <h1 className="text-2xl font-semibold tracking-tight text-graphite-900">{t.staking.title}</h1>
+        <p className="mt-1 text-sm text-graphite-500">{t.staking.subtitle}</p>
       </div>
 
       {/* 1. Live ETH <-> WETH Vault */}

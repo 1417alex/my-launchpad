@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { validateUploadedImage } from '@/lib/media-validation';
+import { normalizeTwitterHandle } from '@/lib/social';
 import { readStore, saveMediaAndMetadata, writeStore } from '@/lib/persistence';
 import {
   isCloudinaryConfigured,
@@ -32,6 +33,8 @@ export async function POST(request: Request) {
     const decimals = Number(formData.get('decimals') || 18);
     const totalSupply = String(formData.get('totalSupply') || '1000000').trim().slice(0, 40);
     const externalUrl = String(formData.get('externalUrl') || '').trim().slice(0, 200);
+    const rawTwitter = String(formData.get('twitterHandle') || '').trim().slice(0, 80);
+    const twitterHandle = normalizeTwitterHandle(rawTwitter);
 
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
@@ -72,6 +75,7 @@ export async function POST(request: Request) {
         decimals: safeDecimals,
         totalSupply,
         external_url: externalUrl || undefined,
+        twitter_handle: twitterHandle || undefined,
         image: cloudImage.secureUrl,
         image_meta: {
           public_id: cloudImage.publicId,
@@ -130,10 +134,11 @@ export async function POST(request: Request) {
         decimals: safeDecimals,
         totalSupply,
         externalUrl,
+        ...(twitterHandle ? { twitterHandle } : {}),
         media: metadata,
         status: 'metadata_persisted',
         updatedAt: createdAt,
-      };
+      } as DraftToken;
 
       // Best-effort local draft persistence (skip cleanly on read-only Vercel filesystem / EROFS)
       try {
@@ -188,10 +193,11 @@ export async function POST(request: Request) {
         decimals: safeDecimals,
         totalSupply,
         externalUrl,
+        ...(twitterHandle ? { twitterHandle } : {}),
         media: metadata,
         status: 'metadata_persisted',
         updatedAt: createdAt,
-      };
+      } as DraftToken;
       writeStore({
         ...store,
         drafts: [draft, ...store.drafts].slice(0, 50),

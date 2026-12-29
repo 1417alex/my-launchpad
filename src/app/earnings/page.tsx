@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { ExternalLink, RefreshCw, ShieldAlert } from 'lucide-react';
 import { useWallet } from '@/components/WalletProvider';
+import { useI18n } from '@/i18n/I18nProvider';
 import { getExplorerAddressUrl, getExplorerTxUrl } from '@/config/chain';
 import {
   FEE_VAULT_ADDRESS,
@@ -20,6 +21,7 @@ import { getEthereumProvider, shortAddress } from '@/lib/wallet';
 
 export default function EarningsClaimsPage() {
   const { address, isOnGiwaSepolia, connect, switchToGiwa } = useWallet();
+  const { t } = useI18n();
 
   const [tokenInput, setTokenInput] = useState<string>(GIWA_WETH_ADDRESS);
   const [recipientInput, setRecipientInput] = useState<string>('');
@@ -114,11 +116,8 @@ export default function EarningsClaimsPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-graphite-900">Fee Claims</h1>
-        <p className="mt-1 text-sm text-graphite-500">
-          Check and claim your live accrued Creator, Partner, or LP fees directly from the GIWA Sepolia{' '}
-          <code>FeeVault</code>.
-        </p>
+        <h1 className="text-2xl font-semibold tracking-tight text-graphite-900">{t.claims.title}</h1>
+        <p className="mt-1 text-sm text-graphite-500">{t.claims.subtitle}</p>
       </div>
 
       <section className="space-y-4 rounded-xl border border-accent-100 bg-surface p-5 text-xs">

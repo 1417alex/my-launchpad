@@ -4,6 +4,7 @@ import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { ChevronDown, ChevronRight, ExternalLink, Info, RefreshCw, ShieldAlert } from 'lucide-react';
 import { useWallet } from '@/components/WalletProvider';
+import { useI18n } from '@/i18n/I18nProvider';
 import { getExplorerAddressUrl, getExplorerTxUrl } from '@/config/chain';
 import {
   AMMORA_GIWA_ALMM_POSITION_MANAGER,
@@ -1002,14 +1003,12 @@ function LiquidityContent() {
 }
 
 export default function LiquidityPage() {
+  const { t } = useI18n();
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-graphite-900">Liquidity Management & Migration</h1>
-        <p className="mt-1 text-sm text-graphite-500">
-          Read live GIWA Sepolia curve reserves, trigger migration when <code>status() === 2</code>, and manage
-          post-migration concentrated liquidity via <code>ALMM PositionManager</code>.
-        </p>
+        <h1 className="text-2xl font-semibold tracking-tight text-graphite-900">{t.liquidity.title}</h1>
+        <p className="mt-1 text-sm text-graphite-500">{t.liquidity.subtitle}</p>
       </div>
 
       <Suspense

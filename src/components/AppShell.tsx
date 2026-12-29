@@ -5,70 +5,127 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   ArrowLeftRight,
+  BookOpen,
   Coins,
   Compass,
   Droplets,
   ExternalLink,
+  Globe,
   Layers,
+  Moon,
   PlusCircle,
+  Sun,
 } from 'lucide-react';
 import { BRAND_CONFIG } from '@/config/brand';
 import { useLaunchpad } from '@/components/RoleProvider';
+import { useTheme } from '@/components/ThemeProvider';
+import { LiveTickerStrip } from '@/components/LiveTickerStrip';
 import { WalletButton } from '@/components/WalletButton';
-
-const NAV_ITEMS = [
-  { href: '/', label: 'Discover', icon: Compass },
-  { href: '/create', label: 'Create Token', icon: PlusCircle },
-  { href: '/swap', label: 'Swap', icon: ArrowLeftRight },
-  { href: '/liquidity', label: 'Liquidity', icon: Droplets },
-  { href: '/staking', label: 'Staking', icon: Layers },
-  { href: '/earnings', label: 'Claims', icon: Coins },
-];
+import { useI18n } from '@/i18n/I18nProvider';
+import { LOCALE_OPTIONS, type Locale } from '@/i18n/types';
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { branding } = useLaunchpad();
+  const { theme, toggleTheme } = useTheme();
+  const { locale, setLocale, t } = useI18n();
+
   const displayName =
     branding.name && branding.name !== 'My Launchpad' ? branding.name : BRAND_CONFIG.name;
 
+  const navItems = [
+    { href: '/', label: t.nav.discover, icon: Compass },
+    { href: '/create', label: t.nav.create, icon: PlusCircle },
+    { href: '/swap', label: t.nav.swap, icon: ArrowLeftRight },
+    { href: '/liquidity', label: t.nav.liquidity, icon: Droplets },
+    { href: '/staking', label: t.nav.staking, icon: Layers },
+    { href: '/earnings', label: t.nav.claims, icon: Coins },
+    { href: '/docs', label: t.nav.docs, icon: BookOpen },
+  ];
+
+  const socialItems = [
+    BRAND_CONFIG.twitterUrl ? { label: 'X / Twitter', href: BRAND_CONFIG.twitterUrl } : null,
+    BRAND_CONFIG.telegramUrl ? { label: 'Telegram', href: BRAND_CONFIG.telegramUrl } : null,
+    BRAND_CONFIG.discordUrl ? { label: 'Discord', href: BRAND_CONFIG.discordUrl } : null,
+    BRAND_CONFIG.websiteUrl ? { label: 'Website', href: BRAND_CONFIG.websiteUrl } : null,
+    BRAND_CONFIG.docsUrl ? { label: 'Docs', href: BRAND_CONFIG.docsUrl } : null,
+    { label: 'Explorer', href: 'https://sepolia-explorer.giwa.io' },
+  ].filter((x): x is { label: string; href: string } => Boolean(x));
+
   return (
-    <div className="min-h-screen bg-canvas text-graphite-900">
-      {/* Clean top header */}
-      <header className="sticky top-0 z-30 border-b border-graphite-100 bg-surface/95 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3">
+    <div className="flex min-h-screen flex-col bg-canvas text-graphite-900">
+      {/* Sleek trading-terminal top header */}
+      <header className="sticky top-0 z-30 border-b border-graphite-100 bg-surface/90 backdrop-blur-md">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5">
           <Link href="/" className="flex items-center gap-3">
             <img
-              src="/liberty-logo.jpg"
-              alt="Liberty"
-              className="h-9 w-9 rounded-xl bg-white object-cover ring-1 ring-slate-200"
+              src={BRAND_CONFIG.logoSrc}
+              alt={BRAND_CONFIG.logoAlt}
+              className="h-9 w-9 rounded-xl bg-white object-cover ring-1 ring-graphite-100"
             />
             <div>
               <div className="text-sm font-semibold tracking-tight text-graphite-900">{displayName}</div>
-              <div className="text-[11px] text-graphite-500">GIWA Sepolia · Chain 91342</div>
+              <div dir="ltr" className="text-[11px] text-graphite-500">
+                {t.header.network}
+              </div>
             </div>
           </Link>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Language switcher */}
+            <label className="inline-flex items-center gap-1.5 rounded-lg border border-graphite-100 bg-canvas px-2 py-1.5 text-xs text-graphite-700">
+              <Globe className="h-3.5 w-3.5 shrink-0 text-graphite-500" />
+              <select
+                aria-label={t.header.language}
+                value={locale}
+                onChange={(e) => setLocale(e.target.value as Locale)}
+                className="bg-transparent text-xs font-medium text-graphite-900 focus:outline-none"
+              >
+                {LOCALE_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code} className="bg-surface text-graphite-900">
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {/* Light / Dark theme toggle */}
+            <button
+              type="button"
+              onClick={toggleTheme}
+              title={theme === 'dark' ? t.header.lightMode : t.header.darkMode}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-graphite-100 bg-canvas px-2.5 py-1.5 text-xs font-medium text-graphite-700 transition hover:border-accent-600 hover:text-accent-600"
+            >
+              {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+              <span className="hidden sm:inline">
+                {theme === 'dark' ? t.header.lightMode : t.header.darkMode}
+              </span>
+            </button>
+
             <WalletButton />
+
             <Link
               href="/create"
               className="rounded-lg bg-accent-600 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-accent-500"
             >
-              Create Token
+              {t.header.createToken}
             </Link>
           </div>
         </div>
       </header>
 
-      <div className="mx-auto grid max-w-7xl grid-cols-1 gap-6 px-4 py-6 lg:grid-cols-[220px_1fr]">
-        {/* Focused sidebar: 6 working on-chain pages */}
+      {/* Live scrolling ticker strip */}
+      <LiveTickerStrip />
+
+      <div className="mx-auto grid w-full max-w-7xl flex-1 grid-cols-1 gap-6 px-4 py-6 lg:grid-cols-[224px_1fr]">
+        {/* Focused trading-terminal sidebar */}
         <aside className="space-y-4">
           <nav className="rounded-xl border border-graphite-100 bg-surface p-2">
             <div className="px-2.5 pb-1.5 pt-1 text-[10px] font-semibold uppercase tracking-wider text-graphite-500">
-              Liberty
+              {t.nav.sectionTitle}
             </div>
             <ul className="space-y-0.5">
-              {NAV_ITEMS.map((item) => {
+              {navItems.map((item) => {
                 const active = item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
                 const Icon = item.icon;
                 return (
@@ -77,7 +134,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       href={item.href}
                       className={`flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium transition ${
                         active
-                          ? 'bg-accent-50 text-accent-600'
+                          ? 'bg-accent-50 text-accent-600 ring-1 ring-accent-100'
                           : 'text-graphite-700 hover:bg-canvas hover:text-graphite-900'
                       }`}
                     >
@@ -90,17 +147,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </ul>
           </nav>
 
-          {BRAND_CONFIG.socialLinks.length > 0 && (
+          {socialItems.length > 0 && (
             <div className="rounded-xl border border-graphite-100 bg-surface p-3.5 text-xs">
-              <div className="mb-2 font-semibold text-graphite-900">Links</div>
+              <div className="mb-2 font-semibold text-graphite-900">{t.nav.linksTitle}</div>
               <ul className="space-y-1.5">
-                {BRAND_CONFIG.socialLinks.map((link) => (
+                {socialItems.map((link) => (
                   <li key={link.label}>
                     <a
                       href={link.href}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 text-graphite-500 hover:text-accent-600"
+                      className="inline-flex items-center gap-1.5 text-graphite-500 transition hover:text-accent-600"
                     >
                       <span>{link.label}</span>
                       <ExternalLink className="h-3 w-3" />
@@ -114,6 +171,38 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         <main className="min-w-0 space-y-6">{children}</main>
       </div>
+
+      {/* Compact white-label footer */}
+      <footer className="border-t border-graphite-100 bg-surface/60">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-4 text-[11px] text-graphite-500">
+          <span>
+            <strong className="text-graphite-700">{displayName}</strong> · {t.header.footerTag}
+          </span>
+          <div className="flex flex-wrap items-center gap-3">
+            {BRAND_CONFIG.twitterUrl && (
+              <a
+                href={BRAND_CONFIG.twitterUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="hover:text-accent-600"
+              >
+                {BRAND_CONFIG.twitterHandle || 'X'}
+              </a>
+            )}
+            <Link href="/docs" className="hover:text-accent-600">
+              {t.nav.docs}
+            </Link>
+            <a
+              href="https://sepolia-explorer.giwa.io"
+              target="_blank"
+              rel="noreferrer"
+              className="hover:text-accent-600"
+            >
+              GIWA Explorer
+            </a>
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }

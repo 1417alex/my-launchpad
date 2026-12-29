@@ -3,12 +3,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   ExternalLink,
   RefreshCw,
   ShieldAlert,
 } from 'lucide-react';
+import { useI18n } from '@/i18n/I18nProvider';
 import { useWallet } from '@/components/WalletProvider';
 import { getExplorerAddressUrl, getExplorerTxUrl } from '@/config/chain';
 import {
@@ -85,10 +84,10 @@ function isRevertLike(msg: string): boolean {
 
 export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: string }) {
   const { address, isOnGiwaSepolia, connect, switchToGiwa } = useWallet();
+  const { t } = useI18n();
 
   const [savedCurves, setSavedCurves] = useState<SavedCurveEntry[]>([]);
   const [discovering, setDiscovering] = useState(false);
-  const [showManualInput, setShowManualInput] = useState(false);
 
   const [curveInput, setCurveInput] = useState(initialCurveAddress?.trim() || '');
   const [side, setSide] = useState<'buy' | 'sell'>('buy');
@@ -718,19 +717,19 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
         <div className="grid grid-cols-3 gap-2 rounded-lg border border-graphite-100 bg-canvas p-2.5 text-[11px]">
           <div>
             <div className="text-[10px] text-graphite-500">Wallet ETH</div>
-            <div className="font-mono font-semibold text-graphite-900">
+            <div dir="ltr" className="font-mono font-semibold text-graphite-900">
               {ethBalanceRaw !== null ? formatUnits(ethBalanceRaw, 18, 5) : '—'}
             </div>
           </div>
           <div>
             <div className="text-[10px] text-graphite-500">Wallet WETH</div>
-            <div className="font-mono font-semibold text-graphite-900">
+            <div dir="ltr" className="font-mono font-semibold text-graphite-900">
               {wethBalanceRaw !== null ? formatUnits(wethBalanceRaw, 18, 6) : '—'}
             </div>
           </div>
           <div>
             <div className="text-[10px] text-graphite-500">Wallet {baseSymbol}</div>
-            <div className="font-mono font-semibold text-graphite-900">
+            <div dir="ltr" className="font-mono font-semibold text-graphite-900">
               {tokenBalanceRaw !== null ? formatUnits(tokenBalanceRaw, baseDecimals, 4) : '—'}
             </div>
           </div>
@@ -783,18 +782,11 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowManualInput((prev) => !prev)}
-          className="inline-flex items-center gap-1 text-[11px] text-graphite-500 hover:text-accent-600"
-        >
-          {showManualInput ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-          Or paste another curve address
-        </button>
-
-        {showManualInput && (
+        <label className="block space-y-1">
+          <span className="text-[11px] font-medium text-graphite-600">{t.swap.customCurveLabel}</span>
           <input
             type="text"
+            dir="ltr"
             value={curveInput}
             onChange={(e) => {
               setCurveInput(e.target.value);
@@ -803,10 +795,10 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
               setErrorMsg(null);
               setStatusMsg(null);
             }}
-            placeholder="0x... (verified automatically)"
+            placeholder={t.swap.customCurvePlaceholder}
             className="w-full rounded-lg border border-graphite-100 bg-canvas px-2.5 py-2 font-mono text-[11px] text-graphite-900 focus:border-accent-600 focus:outline-none"
           />
-        )}
+        </label>
 
         {checkingCurve && (
           <p className="text-[11px] text-graphite-500">Verifying bonding curve contract on GIWA Sepolia...</p>
@@ -829,6 +821,7 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
                 href={getExplorerAddressUrl(curveInfo.baseToken)}
                 target="_blank"
                 rel="noreferrer"
+                dir="ltr"
                 className="font-mono text-[10px] text-accent-600 hover:underline"
               >
                 {curveInfo.baseSymbol}: {shortAddress(curveInfo.baseToken)}
@@ -894,6 +887,7 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
             </span>
             <input
               type="text"
+              dir="ltr"
               value={amountInput}
               onChange={(e) => {
                 setAmountInput(e.target.value);
@@ -987,7 +981,7 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
             Unwrap WETH → ETH
           </button>
         </div>
-        <div className="font-mono text-[10px] text-graphite-500">WETH: {shortAddress(GIWA_WETH_ADDRESS)}</div>
+        <div dir="ltr" className="font-mono text-[10px] text-graphite-500">WETH: {shortAddress(GIWA_WETH_ADDRESS)}</div>
       </div>
 
       {quoteResult && (

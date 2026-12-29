@@ -2,7 +2,9 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { CheckCircle2, Circle, Copy, ExternalLink, ShieldAlert } from 'lucide-react';
+import { CheckCircle2, Circle, Copy, ExternalLink, Share2, ShieldAlert } from 'lucide-react';
+import { useI18n } from '@/i18n/I18nProvider';
+import { buildShareOnXUrl, normalizeTwitterHandle } from '@/lib/social';
 import { ImageUploader } from '@/components/ImageUploader';
 import { useLaunchpad } from '@/components/RoleProvider';
 import { useWallet } from '@/components/WalletProvider';
@@ -83,6 +85,7 @@ function extractCandidateAddressesFromLogs(
 export default function CreateTokenPage() {
   const { proposal } = useLaunchpad();
   const { address, isOnGiwaSepolia, connect, switchToGiwa } = useWallet();
+  const { t } = useI18n();
 
   const [name, setName] = useState('');
   const [symbol, setSymbol] = useState('');
@@ -90,6 +93,7 @@ export default function CreateTokenPage() {
   const [decimals, setDecimals] = useState(9);
   const [totalSupply, setTotalSupply] = useState('1000000');
   const [externalUrl, setExternalUrl] = useState('');
+  const [twitterHandle, setTwitterHandle] = useState('');
   const [uploadedMedia, setUploadedMedia] = useState<MediaAssetMetadata | null>(null);
   const [submittedNotice, setSubmittedNotice] = useState<string | null>(null);
 
@@ -302,11 +306,8 @@ export default function CreateTokenPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-graphite-900">Create Token (Guided Flow)</h1>
-        <p className="mt-1 text-sm text-graphite-500">
-          Upload and verify your token image first, persist separate token JSON metadata, then launch directly from
-          your connected browser wallet on GIWA Sepolia.
-        </p>
+        <h1 className="text-2xl font-semibold tracking-tight text-graphite-900">{t.create.title}</h1>
+        <p className="mt-1 text-sm text-graphite-500">{t.create.subtitle}</p>
       </div>
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1fr_340px]">
@@ -373,6 +374,7 @@ export default function CreateTokenPage() {
                 <span className="font-medium text-graphite-700">External URL (optional)</span>
                 <input
                   type="url"
+                  dir="ltr"
                   value={externalUrl}
                   onChange={(e) => setExternalUrl(e.target.value)}
                   placeholder="https://example.org"
@@ -380,6 +382,18 @@ export default function CreateTokenPage() {
                 />
               </label>
             </div>
+
+            <label className="block space-y-1.5 text-xs">
+              <span className="font-medium text-graphite-700">{t.create.twitterLabel}</span>
+              <input
+                type="text"
+                dir="ltr"
+                value={twitterHandle}
+                onChange={(e) => setTwitterHandle(e.target.value)}
+                placeholder={t.create.twitterPlaceholder}
+                className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2 font-mono text-graphite-900 focus:border-accent-600 focus:outline-none sm:max-w-xs"
+              />
+            </label>
 
             <div className="space-y-2 pt-2">
               <div className="text-xs font-semibold text-graphite-900">1. Token Image Upload & Metadata Persistence</div>
@@ -390,6 +404,7 @@ export default function CreateTokenPage() {
                 decimals={decimals}
                 totalSupply={totalSupply}
                 externalUrl={externalUrl}
+                twitterHandle={normalizeTwitterHandle(twitterHandle)}
                 uploadedMedia={uploadedMedia}
                 onUploaded={(media) => {
                   setUploadedMedia(media);
@@ -656,7 +671,7 @@ export default function CreateTokenPage() {
                 <div className="space-y-1.5 font-mono text-[11px]">
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-white px-2.5 py-1.5">
                     <span className="text-graphite-500">Token:</span>
-                    <span className="break-all text-graphite-900">{verifiedLaunch.tokenAddress}</span>
+                    <span dir="ltr" className="break-all text-graphite-900">{verifiedLaunch.tokenAddress}</span>
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
@@ -678,7 +693,7 @@ export default function CreateTokenPage() {
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-white px-2.5 py-1.5">
                     <span className="text-graphite-500">Curve:</span>
-                    <span className="break-all text-graphite-900">{verifiedLaunch.curveAddress}</span>
+                    <span dir="ltr" className="break-all text-graphite-900">{verifiedLaunch.curveAddress}</span>
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
@@ -699,13 +714,30 @@ export default function CreateTokenPage() {
                     </div>
                   </div>
                 </div>
-                <div className="flex flex-wrap gap-3 pt-1 font-medium text-accent-600">
-                  <Link href="/swap" className="hover:underline">
+                <div className="flex flex-wrap items-center gap-3 pt-1 font-medium text-accent-600">
+                  <Link href={`/swap?curve=${verifiedLaunch.curveAddress}`} className="hover:underline">
                     Open in Swap →
                   </Link>
-                  <Link href="/liquidity" className="hover:underline">
+                  <Link href={`/liquidity?curve=${verifiedLaunch.curveAddress}`} className="hover:underline">
                     Open in Liquidity →
                   </Link>
+                  <a
+                    href={buildShareOnXUrl({
+                      text: `Just launched $${verifiedLaunch.symbol} on Liberty (GIWA Sepolia)!${
+                        normalizeTwitterHandle(twitterHandle) ? ` @${normalizeTwitterHandle(twitterHandle)}` : ''
+                      }`,
+                      url:
+                        typeof window !== 'undefined'
+                          ? `${window.location.origin}/swap?curve=${verifiedLaunch.curveAddress}`
+                          : undefined,
+                    })}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100"
+                  >
+                    <Share2 className="h-3 w-3" />
+                    {t.create.shareLaunchX}
+                  </a>
                 </div>
               </div>
             )}

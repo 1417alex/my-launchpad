@@ -11,6 +11,7 @@ interface Props {
   decimals: number;
   totalSupply: string;
   externalUrl: string;
+  twitterHandle?: string;
   onUploaded: (media: MediaAssetMetadata) => void;
   onRemoved: () => void;
   uploadedMedia: MediaAssetMetadata | null;
@@ -30,6 +31,7 @@ export function ImageUploader({
   decimals,
   totalSupply,
   externalUrl,
+  twitterHandle,
   onUploaded,
   onRemoved,
   uploadedMedia,
@@ -66,6 +68,9 @@ export function ImageUploader({
     form.append('decimals', String(decimals));
     form.append('totalSupply', totalSupply || '1000000');
     form.append('externalUrl', externalUrl || '');
+    if (twitterHandle && twitterHandle.trim()) {
+      form.append('twitterHandle', twitterHandle.trim());
+    }
 
     const xhr = new XMLHttpRequest();
     xhrRef.current = xhr;

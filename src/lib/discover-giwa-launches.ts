@@ -16,6 +16,7 @@ import {
   ethCall,
   queuedRpcPost,
 } from '@/lib/ammora-onchain-encoder';
+import { BRAND_CONFIG } from '@/config/brand';
 import { upsertSavedCurve } from '@/lib/launched-tokens';
 
 export const GIWA_LAUNCH_FACTORY_ADDRESS =
@@ -207,6 +208,16 @@ async function runDiscoveryScan(scanBlocks: bigint, rpcUrl: string): Promise<Dis
       if (!prev || bn > prev.blockNumber) {
         candidateBlocks.set(key, { addr, blockNumber: bn });
       }
+    }
+  }
+
+  // Merge any pinnedCurves configured in BRAND_CONFIG so older curves stay discoverable
+  for (const pinned of BRAND_CONFIG.pinnedCurves) {
+    const cleaned = pinned.curveAddress.trim();
+    if (!/^0x[0-9a-fA-F]{40}$/.test(cleaned)) continue;
+    const key = cleaned.toLowerCase();
+    if (!candidateBlocks.has(key)) {
+      candidateBlocks.set(key, { addr: cleaned as `0x${string}`, blockNumber: 0 });
     }
   }
 
