@@ -45,7 +45,7 @@ import {
   toHexQuantity,
   waitForReceipt,
 } from '@/lib/ammora-onchain-encoder';
-import { discoverGiwaLaunches, getDiscoverySnapshot } from '@/lib/discover-giwa-launches';
+import { discoverGiwaLaunches, getDiscoverySnapshot, refreshSingleCurveReserve } from '@/lib/discover-giwa-launches';
 import { readSavedCurves, upsertSavedCurve, type SavedCurveEntry } from '@/lib/launched-tokens';
 import { getEthereumProvider, shortAddress } from '@/lib/wallet';
 
@@ -932,6 +932,7 @@ export function CurveSwapPanel({
           `Swap confirmed! (${side === 'buy' ? `WETH → ${info.baseSymbol}` : `${info.baseSymbol} → WETH`})`,
         );
         void verifyCurve(info.curveAddr, false);
+        void refreshSingleCurveReserve(info.curveAddr);
         void refreshBalances(info.baseToken);
         emitRefreshBalances();
       }
@@ -1017,7 +1018,6 @@ export function CurveSwapPanel({
     curveInfo && curveInfo.migrationQuoteThreshold > curveInfo.quoteReserve
       ? curveInfo.migrationQuoteThreshold - curveInfo.quoteReserve
       : 0n;
-  const remainingBuyStr = remainingBuyWei > 0n ? formatUnits(remainingBuyWei, 18, 18) : '0';
 
   const activeInputDec = side === 'sell' ? baseDecimals : 18;
   const activeInputSym = side === 'sell' ? baseSymbol : 'WETH';
@@ -1027,6 +1027,43 @@ export function CurveSwapPanel({
   } catch {
     parsedInputForMax = 0n;
   }
+
+  // Fee-aware gross-up for 100% / Set max (prevents Zeno's paradox of 0.9999 -> 0.999999).
+  // Uses actual implied fee bps from the last buy quote when available, else safe 200 bps (2%).
+  const impliedFeeBps =
+    side === 'buy' && quoteResult && parsedInputForMax > 0n && quoteResult.fee > 0n
+      ? (quoteResult.fee * 10000n) / parsedInputForMax
+      : 200n;
+  const buyFeeBps = impliedFeeBps >= 0n && impliedFeeBps <= 1000n ? impliedFeeBps : 200n;
+  const buyFeeDenom = 10000n - buyFeeBps;
+  const grossMaxBuyWei =
+    remainingBuyWei > 0n && buyFeeDenom > 0n
+      ? (remainingBuyWei * 10000n + buyFeeDenom - 1n) / buyFeeDenom
+      : remainingBuyWei;
+  const grossMaxBuyStr = grossMaxBuyWei > 0n ? formatUnits(grossMaxBuyWei, 18, 18) : '0';
+
+  const availableWalletBuyWei =
+    (wethBalanceRaw ?? 0n) +
+    (ethBalanceRaw !== null && ethBalanceRaw > GAS_RESERVE_WEI ? ethBalanceRaw - GAS_RESERVE_WEI : 0n);
+
+  const handleBuyPreset = (pct: 25 | 50 | 75 | 100) => {
+    if (!curveInfo || remainingBuyWei <= 0n) return;
+    let targetWei = pct === 100 ? grossMaxBuyWei : (remainingBuyWei * BigInt(pct)) / 100n;
+    if (
+      address &&
+      (wethBalanceRaw !== null || ethBalanceRaw !== null) &&
+      availableWalletBuyWei > 0n &&
+      targetWei > availableWalletBuyWei
+    ) {
+      targetWei = availableWalletBuyWei;
+    }
+    if (targetWei <= 0n) return;
+    const formatted = formatUnits(targetWei, 18, 18);
+    setAmountInput(formatted);
+    setQuoteResult(null);
+    setErrorMsg(null);
+    void fetchQuote(curveInfo, 'buy', formatted, true);
+  };
   const exactMaxFillableWei =
     quoteResult && quoteResult.amountLeft > 0n && parsedInputForMax > quoteResult.amountLeft
       ? parsedInputForMax - quoteResult.amountLeft
@@ -1223,14 +1260,17 @@ export function CurveSwapPanel({
               </span>
             </div>
             {side === 'buy' && curveInfo.status === 1 && remainingBuyWei > 0n && (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-emerald-200/70 pt-2">
-                <span className="font-mono text-[11px] text-emerald-900">
-                  {t.swap.maxBuyLabel}: <strong dir="ltr">{remainingBuyStr} WETH</strong>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-emerald-500/30 pt-2">
+                <span className="font-mono text-[11px] font-medium tabular-nums text-graphite-900">
+                  {t.swap.maxBuyLabel}:{' '}
+                  <strong dir="ltr" className="font-semibold text-emerald-700">
+                    {grossMaxBuyStr} WETH
+                  </strong>
                 </span>
                 <button
                   type="button"
-                  onClick={() => applyExactAmount(remainingBuyStr)}
-                  className="rounded-md border border-emerald-300 bg-white px-2.5 py-1 font-sans text-[10px] font-semibold text-emerald-800 transition hover:bg-emerald-100"
+                  onClick={() => handleBuyPreset(100)}
+                  className="rounded-md border border-emerald-400/60 bg-emerald-600 px-2.5 py-1 font-sans text-[10px] font-semibold text-white transition hover:bg-emerald-500"
                 >
                   {t.swap.setMaxBtn}
                 </button>
@@ -1301,6 +1341,23 @@ export function CurveSwapPanel({
                   className="rounded border border-graphite-100 bg-canvas px-2 py-0.5 text-[10px] font-medium text-graphite-700 hover:border-accent-600 hover:text-accent-600"
                 >
                   {pct === 100 ? 'Max' : `${pct}%`}
+                </button>
+              ))}
+            </div>
+          ) : side === 'buy' && curveInfo?.status === 1 && remainingBuyWei > 0n ? (
+            <div className="flex items-center gap-1.5">
+              {([25, 50, 75, 100] as const).map((pct) => (
+                <button
+                  key={pct}
+                  type="button"
+                  onClick={() => handleBuyPreset(pct)}
+                  className={`rounded border px-2 py-0.5 font-mono text-[10px] font-medium transition ${
+                    pct === 100
+                      ? 'border-emerald-400/60 bg-emerald-600/15 text-emerald-700 hover:bg-emerald-600 hover:text-white'
+                      : 'border-graphite-100 bg-canvas text-graphite-700 hover:border-accent-600 hover:text-accent-600'
+                  }`}
+                >
+                  {pct}%
                 </button>
               ))}
             </div>

@@ -36,8 +36,9 @@ const MIN_FALLBACK_CHUNK = 2_500n;
 const MAX_OTHER_CURVES = 80;
 const VERIFY_CONCURRENCY = 8;
 const RPC_TIMEOUT_MS = 8_000;
-const LOG_SCAN_BUDGET_MS = 5_500;
-const TOTAL_SCAN_BUDGET_MS = 18_000;
+const LOG_CONCURRENCY = 4;
+const LOG_SCAN_BUDGET_MS = 8_000;
+const TOTAL_SCAN_BUDGET_MS = 20_000;
 const TIP_OVERLAP_BLOCKS = 64n;
 
 interface CachedResponse {
@@ -273,25 +274,37 @@ async function scanBlockRangeLogs(
   factoryLower: string,
   deadlineMs: number,
 ): Promise<{ deepest: bigint; added: number }> {
+  // Build newest-first 50,000-block chunks and fetch in parallel batches of 4
+  const ranges: Array<{ from: bigint; to: bigint }> = [];
   let cursor = toBlock;
+  while (cursor >= fromBlock) {
+    const chunkFrom = cursor >= PRIMARY_CHUNK ? cursor - PRIMARY_CHUNK + 1n : 0n;
+    const bounded = chunkFrom < fromBlock ? fromBlock : chunkFrom;
+    ranges.push({ from: bounded, to: cursor });
+    if (bounded === 0n) break;
+    cursor = bounded - 1n;
+  }
+
   let deepest = toBlock;
   let added = 0;
 
-  while (cursor >= fromBlock && Date.now() < deadlineMs) {
-    const chunkFrom = cursor >= PRIMARY_CHUNK ? cursor - PRIMARY_CHUNK + 1n : 0n;
-    const bounded = chunkFrom < fromBlock ? fromBlock : chunkFrom;
-    const result = await fetchLogsAdaptive(bounded, cursor, rpcUrl, deadlineMs);
-    for (const log of result.logs) {
-      const parsed = parseLaunchCreatedLog(log, factoryLower);
-      if (!parsed) continue;
-      mergeCandidate(parsed);
-      added += 1;
+  for (let i = 0; i < ranges.length && Date.now() < deadlineMs; i += LOG_CONCURRENCY) {
+    const batch = ranges.slice(i, i + LOG_CONCURRENCY);
+    const settled = await Promise.allSettled(
+      batch.map((r) => fetchLogsAdaptive(r.from, r.to, rpcUrl, deadlineMs)),
+    );
+    for (const res of settled) {
+      if (res.status !== 'fulfilled') continue;
+      for (const log of res.value.logs) {
+        const parsed = parseLaunchCreatedLog(log, factoryLower);
+        if (!parsed) continue;
+        mergeCandidate(parsed);
+        added += 1;
+      }
+      if (res.value.reachedFrom < deepest) {
+        deepest = res.value.reachedFrom;
+      }
     }
-    if (result.reachedFrom < deepest) {
-      deepest = result.reachedFrom;
-    }
-    if (!result.completed || bounded === 0n) break;
-    cursor = bounded - 1n;
   }
 
   return { deepest, added };
@@ -483,9 +496,16 @@ async function scanLaunchesServer(): Promise<CachedResponse> {
   };
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  const url = new URL(request.url);
+  const bypassCache = url.searchParams.get('fresh') === '1';
   const now = Date.now();
-  if (cachedPayload && cachedPayload.launches.length > 0 && now - cachedAt < CACHE_TTL_MS) {
+  if (
+    !bypassCache &&
+    cachedPayload &&
+    cachedPayload.launches.length > 0 &&
+    now - cachedAt < CACHE_TTL_MS
+  ) {
     return NextResponse.json(cachedPayload, {
       status: 200,
       headers: {
@@ -494,8 +514,8 @@ export async function GET() {
     });
   }
 
-  if (!inFlightRefresh) {
-    inFlightRefresh = scanLaunchesServer()
+  if (!inFlightRefresh || bypassCache) {
+    const refreshPromise = scanLaunchesServer()
       .then((fresh) => {
         if (fresh.launches.length > 0) {
           cachedPayload = fresh;
@@ -504,8 +524,11 @@ export async function GET() {
         return fresh;
       })
       .finally(() => {
-        inFlightRefresh = null;
+        if (inFlightRefresh === refreshPromise) {
+          inFlightRefresh = null;
+        }
       });
+    inFlightRefresh = refreshPromise;
   }
 
   try {
@@ -516,7 +539,7 @@ export async function GET() {
         {
           status: 200,
           headers: {
-            'Cache-Control': 'public, s-maxage=10, stale-while-revalidate=60',
+            'Cache-Control': bypassCache ? 'no-store' : 'public, s-maxage=10, stale-while-revalidate=60',
           },
         },
       );
@@ -524,7 +547,7 @@ export async function GET() {
     return NextResponse.json(data, {
       status: 200,
       headers: {
-        'Cache-Control': 'public, s-maxage=15, stale-while-revalidate=60',
+        'Cache-Control': bypassCache ? 'no-store' : 'public, s-maxage=15, stale-while-revalidate=60',
       },
     });
   } catch {

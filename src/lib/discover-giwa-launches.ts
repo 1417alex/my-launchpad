@@ -505,12 +505,18 @@ async function fetchLogsChunked(
   return allLogs;
 }
 
-async function fetchServerCachedLaunches(): Promise<{ fetchedAt: number; launches: DiscoveredLaunch[] } | null> {
+async function fetchServerCachedLaunches(
+  force = false,
+): Promise<{ fetchedAt: number; launches: DiscoveredLaunch[] } | null> {
   if (typeof window === 'undefined') return null;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 6_000);
+  const timer = setTimeout(() => controller.abort(), 8_000);
   try {
-    const res = await fetch('/api/launches', { signal: controller.signal });
+    const endpoint = force ? '/api/launches?fresh=1' : '/api/launches';
+    const res = await fetch(endpoint, {
+      signal: controller.signal,
+      cache: force ? 'no-store' : 'default',
+    });
     if (!res.ok) return null;
     const json = (await res.json()) as {
       fetchedAt?: number;
@@ -530,20 +536,71 @@ async function fetchServerCachedLaunches(): Promise<{ fetchedAt: number; launche
   }
 }
 
-async function runDiscoveryScan(scanBlocks: bigint, rpcUrl: string): Promise<DiscoveredLaunch[]> {
+async function runDiscoveryScan(
+  scanBlocks: bigint,
+  rpcUrl: string,
+  force = false,
+): Promise<DiscoveredLaunch[]> {
   emitSnapshot({ loading: true, error: null, scannedBlocks: 0 });
 
   // Fast path: hydrate instantly from Vercel Edge-cached /api/launches (single HTTP round-trip)
-  const serverCached = await fetchServerCachedLaunches();
+  const serverCached = await fetchServerCachedLaunches(force);
   if (serverCached && serverCached.launches.length > 0) {
-    writeLocalCache({ fetchedAt: serverCached.fetchedAt, launches: serverCached.launches });
+    // Merge with existing snapshot so newer local post-trade reserves are never overwritten by stale 0s
+    const existingByCurve = new Map<string, DiscoveredLaunch>();
+    for (const prev of getDiscoverySnapshot().launches) {
+      existingByCurve.set(prev.curveAddress.toLowerCase(), prev);
+    }
+    const mergedList: DiscoveredLaunch[] = [];
+    const seen = new Set<string>();
+    for (const incoming of serverCached.launches) {
+      const key = incoming.curveAddress.toLowerCase();
+      seen.add(key);
+      const prev = existingByCurve.get(key);
+      if (prev) {
+        let keepReserve = incoming.quoteReserve;
+        let keepStatus = incoming.status;
+        try {
+          const inRes = BigInt(incoming.quoteReserve || '0');
+          const prevRes = BigInt(prev.quoteReserve || '0');
+          if (inRes === 0n && prevRes > 0n && incoming.status === prev.status) {
+            keepReserve = prev.quoteReserve;
+          }
+          if (prev.status > incoming.status) {
+            keepStatus = prev.status;
+          }
+        } catch {
+          // keep incoming
+        }
+        mergedList.push({
+          ...incoming,
+          status: keepStatus,
+          quoteReserve: keepReserve,
+          blockNumber: Math.max(prev.blockNumber, incoming.blockNumber),
+          ...(incoming.creator ? {} : prev.creator ? { creator: prev.creator } : {}),
+          ...(incoming.configId !== undefined ? {} : prev.configId !== undefined ? { configId: prev.configId } : {}),
+          ...(incoming.metadataURI ? {} : prev.metadataURI ? { metadataURI: prev.metadataURI } : {}),
+          ...(incoming.imageUrl ? {} : prev.imageUrl ? { imageUrl: prev.imageUrl } : {}),
+        });
+      } else {
+        mergedList.push(incoming);
+      }
+    }
+    // Preserve any locally discovered/searched curves not yet in the server batch
+    for (const [key, prev] of existingByCurve.entries()) {
+      if (!seen.has(key)) {
+        mergedList.push(prev);
+      }
+    }
+    mergedList.sort((a, b) => b.blockNumber - a.blockNumber);
+    writeLocalCache({ fetchedAt: serverCached.fetchedAt, launches: mergedList });
     emitSnapshot({
-      launches: serverCached.launches,
+      launches: mergedList,
       fetchedAt: serverCached.fetchedAt,
       error: null,
       loading: false,
     });
-    return serverCached.launches;
+    return mergedList;
   }
 
   const latestHex = await queuedRpcPost<string>('eth_blockNumber', [], rpcUrl);
@@ -757,7 +814,7 @@ export async function discoverGiwaLaunches(options?: {
     return inFlightDiscovery;
   }
 
-  inFlightDiscovery = runDiscoveryScan(scanBlocks, rpcUrl)
+  inFlightDiscovery = runDiscoveryScan(scanBlocks, rpcUrl, force)
     .catch((err) => {
       const msg = err instanceof Error ? err.message : 'Failed to discover GIWA Sepolia launches.';
       emitSnapshot({ error: msg, loading: false });
@@ -969,6 +1026,49 @@ export async function lookupLaunchByAddress(
     // ignore transient lookup error
   }
   return null;
+}
+
+/**
+ * Lightweight post-trade refresh for a single curve's live reserve and status.
+ * Updates the shared discovery snapshot & localStorage cache immediately without re-scanning logs.
+ */
+export async function refreshSingleCurveReserve(
+  curveAddress: string,
+  rpcUrl: string = GIWA_SEPOLIA_RPC_URL,
+): Promise<DiscoveredLaunch | null> {
+  const cleaned = curveAddress.trim();
+  if (!/^0x[0-9a-fA-F]{40}$/.test(cleaned)) return null;
+  const addr = cleaned as `0x${string}`;
+  const lower = cleaned.toLowerCase();
+
+  try {
+    const [statusHex, quoteResHex, migQuoteHex] = await Promise.all([
+      priorityEthCall(addr, encodeCurveRead('status'), rpcUrl, 6_000).catch(() => null),
+      priorityEthCall(addr, encodeCurveRead('quoteReserve'), rpcUrl, 6_000).catch(() => null),
+      priorityEthCall(addr, encodeCurveRead('migrationQuoteThreshold'), rpcUrl, 6_000).catch(() => null),
+    ]);
+    if (!statusHex || statusHex === '0x') return null;
+    const status = Number(decodeUint256(statusHex));
+    if (!(status === 1 || status === 2 || status === 3)) return null;
+
+    const existing = currentSnapshot.launches.find((l) => l.curveAddress.toLowerCase() === lower);
+    if (!existing) {
+      return lookupLaunchByAddress(cleaned, rpcUrl);
+    }
+
+    const updated: DiscoveredLaunch = {
+      ...existing,
+      status,
+      quoteReserve: quoteResHex ? decodeUint256(quoteResHex).toString() : existing.quoteReserve,
+      migrationQuoteThreshold: migQuoteHex
+        ? decodeUint256(migQuoteHex).toString()
+        : existing.migrationQuoteThreshold,
+    };
+    mergeLaunchesIntoSnapshot([updated]);
+    return updated;
+  } catch {
+    return null;
+  }
 }
 
 /**
