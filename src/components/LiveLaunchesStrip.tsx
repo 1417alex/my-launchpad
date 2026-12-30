@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   Activity,
@@ -17,7 +17,9 @@ import { BRAND_CONFIG } from '@/config/brand';
 import { AMMORA_DEPLOYMENT_PROFILE } from '@/config/chain';
 import { formatUnits } from '@/lib/ammora-onchain-encoder';
 import {
+  discoverByCreator,
   discoverGiwaLaunches,
+  lookupLaunchByAddress,
   subscribeDiscoveryState,
   type DiscoveredLaunch,
 } from '@/lib/discover-giwa-launches';
@@ -46,6 +48,11 @@ export function LiveLaunchesStrip() {
   const [launches, setLaunches] = useState<DiscoveredLaunch[]>([]);
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [createdEntries, setCreatedEntries] = useState<SavedCurveEntry[]>([]);
+  const [directLookupLoading, setDirectLookupLoading] = useState<boolean>(false);
+  const [directLookupNotFound, setDirectLookupNotFound] = useState<boolean>(false);
+  const [creatorQueryLoading, setCreatorQueryLoading] = useState<boolean>(false);
+  const lastLookupAddrRef = useRef<string | null>(null);
+  const lastCreatorQueriedRef = useRef<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [scannedBlocks, setScannedBlocks] = useState<number>(0);
@@ -72,6 +79,57 @@ export function LiveLaunchesStrip() {
     triggerRefresh(false);
     return unsubscribe;
   }, [triggerRefresh]);
+
+  // Fast indexed topics[3] query for connected wallet's created tokens
+  useEffect(() => {
+    const walletLower = address?.trim().toLowerCase();
+    if (!walletLower || !/^0x[0-9a-f]{40}$/.test(walletLower)) return;
+    if (lastCreatorQueriedRef.current === walletLower && sourceFilter !== 'mine') return;
+    lastCreatorQueriedRef.current = walletLower;
+    setCreatorQueryLoading(true);
+    void discoverByCreator(walletLower).finally(() => {
+      setCreatorQueryLoading(false);
+    });
+  }, [address, sourceFilter]);
+
+  // Instant direct priorityEthCall lookup when user pastes a valid 0x address
+  useEffect(() => {
+    const trimmed = search.trim();
+    if (!/^0x[0-9a-fA-F]{40}$/.test(trimmed)) {
+      setDirectLookupLoading(false);
+      setDirectLookupNotFound(false);
+      lastLookupAddrRef.current = null;
+      return;
+    }
+    const lower = trimmed.toLowerCase();
+    const alreadyLoaded = launches.some(
+      (l) => l.curveAddress.toLowerCase() === lower || l.tokenAddress.toLowerCase() === lower,
+    );
+    if (alreadyLoaded) {
+      setDirectLookupLoading(false);
+      setDirectLookupNotFound(false);
+      return;
+    }
+    if (lastLookupAddrRef.current === lower) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      lastLookupAddrRef.current = lower;
+      setDirectLookupLoading(true);
+      setDirectLookupNotFound(false);
+      void lookupLaunchByAddress(trimmed)
+        .then((res) => {
+          if (!active) return;
+          setDirectLookupNotFound(!res);
+        })
+        .finally(() => {
+          if (active) setDirectLookupLoading(false);
+        });
+    }, 180);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [search, launches]);
 
   const libertyPinnedSet = useMemo(
     () => new Set(BRAND_CONFIG.pinnedCurves.map((c) => c.curveAddress.toLowerCase())),
@@ -413,20 +471,42 @@ export function LiveLaunchesStrip() {
             </div>
           )}
 
-          {!loading && !error && filtered.length === 0 && (
+          {filtered.length === 0 && directLookupLoading && (
+            <div className="flex items-center justify-center gap-2 rounded-lg border border-graphite-100 bg-canvas p-8 text-xs text-graphite-500">
+              <RefreshCw className="h-4 w-4 animate-spin text-accent-600" />
+              <span>Looking up contract on GIWA Sepolia…</span>
+            </div>
+          )}
+
+          {filtered.length === 0 && !directLookupLoading && directLookupNotFound && (
+            <div className="rounded-lg border border-dashed border-graphite-100 bg-canvas p-8 text-center text-xs text-graphite-500">
+              <p>Contract not found on Ammora LaunchFactory.</p>
+            </div>
+          )}
+
+          {!error && filtered.length === 0 && !directLookupLoading && !directLookupNotFound && (!loading || sourceFilter === 'mine') && (
             <div className="rounded-lg border border-graphite-100 bg-canvas p-8 text-center text-xs text-graphite-500">
-              <p>
-                {sourceFilter === 'liberty'
-                  ? t.discover.emptyLiberty
-                  : sourceFilter === 'mine'
-                    ? address
-                      ? t.discover.emptyMine
-                      : t.discover.connectWalletHint
-                    : t.discover.emptyState}
-              </p>
-              <Link href="/create" className="mt-2 inline-block font-medium text-accent-600 hover:underline">
-                {t.discover.launchLink}
-              </Link>
+              {sourceFilter === 'mine' && creatorQueryLoading ? (
+                <div className="inline-flex items-center gap-2">
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin text-accent-600" />
+                  <span>{t.discover.scanning}</span>
+                </div>
+              ) : (
+                <>
+                  <p>
+                    {sourceFilter === 'liberty'
+                      ? t.discover.emptyLiberty
+                      : sourceFilter === 'mine'
+                        ? address
+                          ? t.discover.emptyMine
+                          : t.discover.connectWalletHint
+                        : t.discover.emptyState}
+                  </p>
+                  <Link href="/create" className="mt-2 inline-block font-medium text-accent-600 hover:underline">
+                    {t.discover.launchLink}
+                  </Link>
+                </>
+              )}
             </div>
           )}
 
