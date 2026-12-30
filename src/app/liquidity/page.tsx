@@ -421,8 +421,9 @@ function LiquidityContent() {
   useEffect(() => {
     if (userSelectedManuallyRef.current) return;
     if (readyPools.length > 0 && !autoSelectedReadyRef.current) {
-      autoSelectedReadyRef.current = true;
       const topReady = readyPools[0];
+      if (!topReady) return;
+      autoSelectedReadyRef.current = true;
       setCurveInput(topReady.curveAddress);
       void loadCurveStatus(topReady.curveAddress);
     }
@@ -662,6 +663,7 @@ function LiquidityContent() {
       const totalSteps = tokensToApprove.length + 1;
       for (let i = 0; i < tokensToApprove.length; i++) {
         const item = tokensToApprove[i];
+        if (!item) continue;
         const stepNum = i + 1;
         setLiqStepLabel(`Approving ${item.symbol} (${stepNum}/${totalSteps})...`);
         setLiqStatusMsg(`Step ${stepNum}/${totalSteps}: Confirm ${item.symbol} approval in your wallet...`);
@@ -994,10 +996,11 @@ function LiquidityContent() {
                   type="button"
                   onClick={() => {
                     setPoolFilterTab('upcoming');
-                    if (!curveInput.trim() && upcomingCurves[0]) {
+                    const firstUpcoming = upcomingCurves[0];
+                    if (!curveInput.trim() && firstUpcoming) {
                       userSelectedManuallyRef.current = true;
-                      setCurveInput(upcomingCurves[0].curveAddress);
-                      void loadCurveStatus(upcomingCurves[0].curveAddress);
+                      setCurveInput(firstUpcoming.curveAddress);
+                      void loadCurveStatus(firstUpcoming.curveAddress);
                     }
                   }}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-accent-600 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-accent-500"
