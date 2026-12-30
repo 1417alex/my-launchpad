@@ -24,13 +24,20 @@ import {
   queuedRpcPost,
 } from '@/lib/ammora-onchain-encoder';
 import { BRAND_CONFIG } from '@/config/brand';
-import { upsertSavedCurve } from '@/lib/launched-tokens';
 
 export const GIWA_LAUNCH_FACTORY_ADDRESS =
   '0x35353a2Dab7426EcCAe6f5FB267702a542ab68fA' as `0x${string}`;
 
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
-const CACHE_STORAGE_KEY = 'my_launchpad_discovered_launches_cache_v1';
+/**
+ * Official verified Keccak-256 topic0 for:
+ * LaunchCreated(address indexed token, address indexed curve, address indexed creator,
+ *               uint256 configId, bytes32 configHash, uint16 protocolVersion, string metadataURI)
+ */
+const LAUNCH_CREATED_TOPIC0 =
+  '0x0d8c51804d67b6aa256e855176d3b6f5d0cc3657138b63947cc9eb5a1908d00a';
+// Bumped to v2 so old cached items without on-chain creator/configId are refreshed automatically.
+const CACHE_STORAGE_KEY = 'my_launchpad_discovered_launches_cache_v2';
 const CACHE_TTL_MS = 300_000; // 5 minutes
 const DEFAULT_SCAN_BLOCKS = 25_000n;
 const PRIMARY_CHUNK_SIZE = 5_000n;
@@ -48,6 +55,10 @@ export interface DiscoveredLaunch {
   quoteReserve: string; // bigint decimal string for JSON cache safety
   migrationQuoteThreshold: string; // bigint decimal string
   blockNumber: number;
+  /** Optional on-chain creator address (populated only when verified from ABI/receipt). */
+  creator?: string;
+  /** Optional on-chain Ammora configId string (populated only when verified from ABI/receipt). */
+  configId?: string;
 }
 
 export interface DiscoverySnapshot {
@@ -121,6 +132,52 @@ export function subscribeDiscoveryState(listener: DiscoveryListener): () => void
 
 function toHexBlock(n: bigint): `0x${string}` {
   return `0x${n.toString(16)}` as `0x${string}`;
+}
+
+interface ParsedCandidate {
+  addr: `0x${string}`;
+  blockNumber: number;
+  creator?: string;
+  configId?: string;
+}
+
+function topicToAddress(topic: string | undefined): `0x${string}` | null {
+  if (!topic || !/^0x0{24}[0-9a-fA-F]{40}$/i.test(topic)) return null;
+  return `0x${topic.slice(26).toLowerCase()}` as `0x${string}`;
+}
+
+function parseLaunchCreatedLog(log: RawLog, factoryLower: string): ParsedCandidate | null {
+  const topics = log.topics;
+  if (!topics || topics.length < 4) return null;
+  const topic0 = topics[0];
+  if (!topic0 || topic0.toLowerCase() !== LAUNCH_CREATED_TOPIC0) return null;
+
+  const curveAddr = topicToAddress(topics[2]);
+  if (!curveAddr || curveAddr === ZERO_ADDRESS || curveAddr === factoryLower) return null;
+
+  const creatorAddr = topicToAddress(topics[3]);
+  const creator = creatorAddr && creatorAddr !== ZERO_ADDRESS ? creatorAddr : undefined;
+
+  let configId: string | undefined;
+  const data = log.data ?? '';
+  if (data.startsWith('0x') && data.length >= 66) {
+    const word0 = data.slice(2, 66);
+    if (/^[0-9a-fA-F]{64}$/.test(word0)) {
+      try {
+        configId = BigInt(`0x${word0}`).toString(10);
+      } catch {
+        configId = undefined;
+      }
+    }
+  }
+
+  const blockNumber = log.blockNumber ? Number.parseInt(log.blockNumber, 16) : 0;
+  return {
+    addr: curveAddr,
+    blockNumber: Number.isFinite(blockNumber) ? blockNumber : 0,
+    creator,
+    configId,
+  };
 }
 
 function extractCandidatesFromLog(log: RawLog, factoryLower: string): `0x${string}`[] {
@@ -237,7 +294,7 @@ async function batchEthCalls(
 }
 
 async function verifyCandidateCurve(
-  cand: { addr: `0x${string}`; blockNumber: number },
+  cand: ParsedCandidate,
   rpcUrl: string,
 ): Promise<DiscoveredLaunch | null> {
   // Batch 1: read all 4 curve state fields in ONE HTTP round-trip
@@ -295,6 +352,8 @@ async function verifyCandidateCurve(
     quoteReserve: decodeUint256(quoteResHex).toString(),
     migrationQuoteThreshold: decodeUint256(migQuoteHex).toString(),
     blockNumber: cand.blockNumber,
+    ...(cand.creator ? { creator: cand.creator } : {}),
+    ...(cand.configId !== undefined ? { configId: cand.configId } : {}),
   };
 }
 
@@ -378,18 +437,16 @@ async function runDiscoveryScan(scanBlocks: bigint, rpcUrl: string): Promise<Dis
   const pushVerified = (entry: DiscoveredLaunch) => {
     const key = entry.curveAddress.toLowerCase();
     const prev = discoveredMap.get(key);
-    // Preserve highest known block number if pinned curve had 0
-    if (prev && prev.blockNumber > entry.blockNumber) {
-      entry = { ...entry, blockNumber: prev.blockNumber };
+    // Preserve highest known block number and verified creator/configId across merges
+    if (prev) {
+      entry = {
+        ...entry,
+        blockNumber: Math.max(prev.blockNumber, entry.blockNumber),
+        ...(entry.creator ? {} : prev.creator ? { creator: prev.creator } : {}),
+        ...(entry.configId !== undefined ? {} : prev.configId !== undefined ? { configId: prev.configId } : {}),
+      };
     }
     discoveredMap.set(key, entry);
-    upsertSavedCurve({
-      curveAddress: entry.curveAddress,
-      tokenAddress: entry.tokenAddress,
-      symbol: entry.symbol,
-      name: entry.name,
-      status: entry.status,
-    });
     const sorted = Array.from(discoveredMap.values()).sort((a, b) => b.blockNumber - a.blockNumber);
     emitSnapshot({ launches: sorted });
     // Persist progressively every 5 curves or on first few curves so reload/navigation is instant
@@ -447,9 +504,19 @@ async function runDiscoveryScan(scanBlocks: bigint, rpcUrl: string): Promise<Dis
     }
 
     if (logs.length > 0) {
-      // Collect candidate addresses from this chunk newest block first
-      const chunkCandidates = new Map<string, { addr: `0x${string}`; blockNumber: number }>();
+      // Collect verified LaunchCreated candidates (exact on-chain creator & configId, zero extra RPC calls)
+      const chunkCandidates = new Map<string, ParsedCandidate>();
       for (const log of logs) {
+        const parsed = parseLaunchCreatedLog(log, factoryLower);
+        if (parsed) {
+          const key = parsed.addr.toLowerCase();
+          if (checkedCandidates.has(key)) continue;
+          const prev = chunkCandidates.get(key);
+          if (!prev || parsed.blockNumber > prev.blockNumber) {
+            chunkCandidates.set(key, parsed);
+          }
+          continue;
+        }
         const bn = log.blockNumber ? Number.parseInt(log.blockNumber, 16) : 0;
         for (const addr of extractCandidatesFromLog(log, factoryLower)) {
           const key = addr.toLowerCase();
