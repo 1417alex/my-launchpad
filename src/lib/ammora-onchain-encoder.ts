@@ -652,6 +652,105 @@ export function queuedRpcPost<T>(
   return resultPromise;
 }
 
+/**
+ * Extracts a human-readable revert reason from EIP-1193 / JSON-RPC errors,
+ * decoding standard Solidity `Error(string)` (`0x08c379a0`) and `Panic(uint256)` (`0x4e487b71`).
+ */
+export function decodeRevertReason(err: unknown): string | null {
+  const errObj = err as {
+    message?: string;
+    data?: unknown;
+    error?: { message?: string; data?: unknown };
+  } | null;
+
+  // Try extracting hex revert data if attached directly
+  let hexData = '';
+  const candidates = [
+    errObj?.data,
+    (errObj?.data as { data?: unknown } | undefined)?.data,
+    errObj?.error?.data,
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'string' && /^0x[0-9a-fA-F]{8,}$/.test(c.trim())) {
+      hexData = c.trim();
+      break;
+    }
+  }
+
+  const rawMsg =
+    (typeof errObj?.error?.message === 'string' && errObj.error.message) ||
+    (typeof errObj?.message === 'string' && errObj.message) ||
+    '';
+
+  if (!hexData) {
+    const match = rawMsg.match(/0x[0-9a-fA-F]{8,}/);
+    if (match) hexData = match[0];
+  }
+
+  if (hexData.startsWith('0x08c379a0') && hexData.length >= 138) {
+    const decoded = decodeString(`0x${hexData.slice(10)}`);
+    if (decoded) return decoded;
+  }
+
+  if (hexData.startsWith('0x4e487b71') && hexData.length >= 74) {
+    const code = Number(decodeUint256(`0x${hexData.slice(10)}`));
+    const panicMap: Record<number, string> = {
+      0x01: 'Assertion failed',
+      0x11: 'Arithmetic overflow/underflow',
+      0x12: 'Division or modulo by zero',
+      0x32: 'Array index out of bounds',
+      0x41: 'Out of memory',
+    };
+    return panicMap[code] ? `Panic: ${panicMap[code]} (0x${code.toString(16)})` : `Panic code 0x${code.toString(16)}`;
+  }
+
+  if (hexData.length >= 10) {
+    const selector = hexData.slice(0, 10).toLowerCase();
+    const knownCustom: Record<string, string> = {
+      '0xfb8f41b2': 'ERC20InsufficientAllowance — approve the curve contract first.',
+      '0xe450d38c': 'ERC20InsufficientBalance — wallet balance is lower than swap amount.',
+      '0x94280d62': 'Slippage exceeded — output fell below minAmountOut. Try a higher slippage preset.',
+    };
+    if (knownCustom[selector]) return knownCustom[selector];
+    return `Contract reverted with custom error selector ${selector}`;
+  }
+
+  if (rawMsg) {
+    const cleaned = rawMsg.replace(/^execution reverted:\s*/i, '').trim();
+    if (/allowance/i.test(cleaned)) return 'Insufficient token allowance — approve the curve contract first.';
+    if (/insufficient balance|transfer amount exceeds balance/i.test(cleaned)) {
+      return 'Insufficient wallet balance for this swap amount.';
+    }
+    if (/slippage|min.*out|insufficient.*output/i.test(cleaned)) {
+      return 'Output fell below minimum amount (slippage exceeded). Try a higher slippage preset.';
+    }
+    if (/expired|deadline/i.test(cleaned)) return 'Swap deadline expired — quote again and retry.';
+    if (/paused|not active|migrated/i.test(cleaned)) return 'Curve is not active for swaps (paused or migrated).';
+    if (cleaned.length > 0 && cleaned.length < 180) return cleaned;
+  }
+
+  return null;
+}
+
+/**
+ * Simulates a transaction via `eth_call` against GIWA Sepolia public RPC using the
+ * sender's `from` address so allowance/balance/slippage reverts are caught before signing.
+ */
+export async function simulateEthCall(
+  from: string,
+  to: string,
+  data: `0x${string}`,
+  rpcUrl: string = GIWA_SEPOLIA_RPC_URL,
+): Promise<void> {
+  const fromAddr = assertAddress(from, 'Sender address');
+  const toAddr = assertAddress(to, 'Contract address');
+  await queuedRpcPost<string>(
+    'eth_call',
+    [{ from: fromAddr, to: toAddr, data }, 'latest'],
+    rpcUrl,
+  );
+}
+
 // --- RPC & Receipt Helpers ---
 
 export interface TransactionReceiptResult {

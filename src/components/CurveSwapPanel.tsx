@@ -19,6 +19,7 @@ import {
   curveStatusLabel,
   decodeAddress,
   decodeQuoteExactInput,
+  decodeRevertReason,
   decodeString,
   decodeUint256,
   encodeAllowance,
@@ -37,6 +38,7 @@ import {
   getEthBalance,
   isRateLimitError,
   parseUnits,
+  simulateEthCall,
   toHexQuantity,
   waitForReceipt,
 } from '@/lib/ammora-onchain-encoder';
@@ -47,6 +49,14 @@ import { getEthereumProvider, shortAddress } from '@/lib/wallet';
 const NOT_A_CURVE_MSG =
   'This address is not an active bonding curve contract — paste the curve address (from Tokens minted on your launch tx).';
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
+const MAX_UINT256 = (1n << 256n) - 1n;
+const UNLIMITED_ALLOWANCE_THRESHOLD = 1n << 255n;
+const SLIPPAGE_PRESETS = [
+  { label: '1%', bps: '100' },
+  { label: '3%', bps: '300' },
+  { label: '5%', bps: '500' },
+  { label: '10%', bps: '1000' },
+] as const;
 
 interface VerifiedCurveInfo {
   curveAddr: `0x${string}`;
@@ -107,6 +117,7 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
   const [allowanceRaw, setAllowanceRaw] = useState<bigint | null>(null);
 
   const [busy, setBusy] = useState(false);
+  const [txStep, setTxStep] = useState<'idle' | 'approving' | 'swapping'>('idle');
   const [quoting, setQuoting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -376,6 +387,27 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
     void refreshBalances(curveInfo?.baseToken);
   }, [address, curveInfo?.baseToken, refreshBalances]);
 
+  useEffect(() => {
+    let active = true;
+    if (!address || !curveInfo) {
+      setAllowanceRaw(null);
+      return () => {
+        active = false;
+      };
+    }
+    const tokenToCheck = side === 'sell' ? curveInfo.baseToken : GIWA_WETH_ADDRESS;
+    ethCall(tokenToCheck, encodeAllowance(address, curveInfo.curveAddr), undefined, true)
+      .then((allowHex) => {
+        if (active) setAllowanceRaw(decodeUint256(allowHex));
+      })
+      .catch(() => {
+        // leave previous allowance intact on transient RPC errors
+      });
+    return () => {
+      active = false;
+    };
+  }, [address, curveInfo, side]);
+
   const baseSymbol = curveInfo?.baseSymbol ?? 'TOKEN';
   const baseDecimals = curveInfo?.baseDecimals ?? 9;
 
@@ -416,7 +448,8 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
       return;
     }
     const rawAmt = pct === 100 ? tokenBalanceRaw : (tokenBalanceRaw * BigInt(pct)) / 100n;
-    const formatted = formatUnits(rawAmt, curveInfo.baseDecimals, 6);
+    // Use full token decimal precision so BigInt truncation never loses or exceeds exact balance
+    const formatted = formatUnits(rawAmt, curveInfo.baseDecimals, curveInfo.baseDecimals);
     setAmountInput(formatted);
     setQuoteResult(null);
     setErrorMsg(null);
@@ -515,62 +548,6 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
     }
   }
 
-  async function handleApprove() {
-    setErrorMsg(null);
-    setStatusMsg(null);
-    setTxHash(null);
-    const provider = getEthereumProvider();
-    if (!provider || !address) {
-      setErrorMsg('Connect your browser wallet first.');
-      return;
-    }
-    setBusy(true);
-    try {
-      const info = curveInfo ?? (await verifyCurve(curveInput));
-      if (!info) {
-        throw new Error(NOT_A_CURVE_MSG);
-      }
-
-      const baseForQuote = side === 'sell';
-      const inDecimals = baseForQuote ? info.baseDecimals : 18;
-      const tokenToApprove = baseForQuote ? info.baseToken : GIWA_WETH_ADDRESS;
-      const amountIn = parseUnits(amountInput, inDecimals);
-      if (amountIn <= 0n) {
-        throw new Error('Enter an amount greater than 0.');
-      }
-
-      const data = encodeApprove(info.curveAddr, amountIn);
-      const hash = (await provider.request({
-        method: 'eth_sendTransaction',
-        params: [
-          {
-            from: address,
-            to: tokenToApprove,
-            data,
-            value: '0x0' as `0x${string}`,
-          },
-        ],
-      })) as `0x${string}`;
-
-      setTxHash(hash);
-      setStatusMsg('Approving curve allowance...');
-      const receipt = await waitForReceipt(hash);
-      if (!receipt) {
-        setStatusMsg('Approval still pending — check explorer.');
-      } else if (receipt.status !== '0x1') {
-        setStatusMsg(null);
-        setErrorMsg('Approve transaction reverted or did not confirm with status 0x1.');
-      } else {
-        setAllowanceRaw(amountIn);
-        setStatusMsg(`Approved ${amountInput} ${baseForQuote ? info.baseSymbol : 'WETH'} for curve.`);
-      }
-    } catch (err) {
-      setErrorMsg(friendlyRpcError(err, 'Approval failed.'));
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function handleSwap() {
     setErrorMsg(null);
     setStatusMsg(null);
@@ -589,6 +566,8 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
 
       const baseForQuote = side === 'sell';
       const inDecimals = baseForQuote ? info.baseDecimals : 18;
+      const inSymbol = baseForQuote ? info.baseSymbol : 'WETH';
+      const tokenToSpend = baseForQuote ? info.baseToken : GIWA_WETH_ADDRESS;
       const amountIn = parseUnits(amountInput, inDecimals);
       if (amountIn <= 0n) {
         throw new Error('Enter an amount greater than 0.');
@@ -599,9 +578,97 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
         throw new Error('Slippage must be between 0 and 5000 bps.');
       }
 
+      // 1. Pre-flight live balance check (exact BigInt comparison)
+      try {
+        const balHex = await ethCall(tokenToSpend, encodeBalanceOf(address), undefined, true);
+        const liveBal = decodeUint256(balHex);
+        if (baseForQuote) setTokenBalanceRaw(liveBal);
+        else setWethBalanceRaw(liveBal);
+        if (liveBal < amountIn) {
+          throw new Error(
+            `Insufficient ${inSymbol} balance: wallet holds ${formatUnits(liveBal, inDecimals, 6)}, need ${formatUnits(amountIn, inDecimals, 6)}.`,
+          );
+        }
+      } catch (balErr) {
+        if (balErr instanceof Error && balErr.message.startsWith('Insufficient ')) {
+          throw balErr;
+        }
+      }
+
+      // 2. Check live allowance — if insufficient, run Step 1/2 Approve (maxUint256) automatically
+      let liveAllow = allowanceRaw ?? 0n;
+      try {
+        const allowHex = await ethCall(tokenToSpend, encodeAllowance(address, info.curveAddr), undefined, true);
+        liveAllow = decodeUint256(allowHex);
+        setAllowanceRaw(liveAllow);
+      } catch {
+        // fall back to cached allowanceRaw if RPC read fails transiently
+      }
+
+      if (liveAllow < amountIn) {
+        setTxStep('approving');
+        setStatusMsg(`Step 1/2: Approving ${inSymbol} for curve in your wallet...`);
+        const approveData = encodeApprove(info.curveAddr, MAX_UINT256);
+        let approveHash: `0x${string}`;
+        try {
+          approveHash = (await provider.request({
+            method: 'eth_sendTransaction',
+            params: [
+              {
+                from: address,
+                to: tokenToSpend,
+                data: approveData,
+                value: '0x0' as `0x${string}`,
+              },
+            ],
+          })) as `0x${string}`;
+        } catch (approveErr) {
+          setStatusMsg(null);
+          const code = (approveErr as { code?: number })?.code;
+          if (code === 4001) {
+            throw new Error(`Approval canceled in wallet. Swap was not submitted.`);
+          }
+          throw new Error(friendlyRpcError(approveErr, `Failed to approve ${inSymbol}.`));
+        }
+
+        setTxHash(approveHash);
+        setStatusMsg(`Step 1/2: Waiting for ${inSymbol} approval confirmation on GIWA Sepolia...`);
+        const approveReceipt = await waitForReceipt(approveHash);
+        if (!approveReceipt) {
+          setStatusMsg(null);
+          throw new Error('Approval transaction is still pending — wait for confirmation and click again.');
+        }
+        if (approveReceipt.status !== '0x1') {
+          setStatusMsg(null);
+          throw new Error(`Approval transaction reverted on-chain. Swap was not submitted.`);
+        }
+
+        // Refresh confirmed allowance from chain so Step 2 (and any future retry) knows it's approved
+        try {
+          const freshAllowHex = await ethCall(
+            tokenToSpend,
+            encodeAllowance(address, info.curveAddr),
+            undefined,
+            true,
+          );
+          liveAllow = decodeUint256(freshAllowHex);
+        } catch {
+          liveAllow = MAX_UINT256;
+        }
+        setAllowanceRaw(liveAllow);
+        if (liveAllow < amountIn) {
+          setStatusMsg(null);
+          throw new Error(`Allowance is still insufficient after approval (${formatUnits(liveAllow, inDecimals, 4)} ${inSymbol}).`);
+        }
+      }
+
+      // 3. Step 2/2: Fresh quote + pre-flight simulation + swapExactInput
+      setTxStep('swapping');
+      setStatusMsg('Step 2/2: Fetching fresh quote & simulating swap...');
+
       let freshQuote: QuoteExactInputResult;
       try {
-        const quoteHex = await ethCall(info.curveAddr, encodeCurveQuoteExactInput(amountIn, baseForQuote));
+        const quoteHex = await ethCall(info.curveAddr, encodeCurveQuoteExactInput(amountIn, baseForQuote), undefined, true);
         freshQuote = decodeQuoteExactInput(quoteHex);
         setQuoteResult(freshQuote);
       } catch (err) {
@@ -609,7 +676,7 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
         throw new Error(
           isRateLimitError(rawMsg)
             ? RPC_BUSY_MSG
-            : "Amount exceeds curve's remaining threshold or leaves dust — try a smaller amount.",
+            : decodeRevertReason(err) || "Amount exceeds curve's remaining threshold or leaves dust — try a smaller amount.",
         );
       }
 
@@ -630,17 +697,42 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
       const deadline = BigInt(Math.floor(Date.now() / 1000) + 1200);
       const data = encodeCurveSwapExactInput(amountIn, minOut, baseForQuote, false, address, deadline);
 
-      const hash = (await provider.request({
-        method: 'eth_sendTransaction',
-        params: [
-          {
-            from: address,
-            to: info.curveAddr,
-            data,
-            value: '0x0' as `0x${string}`,
-          },
-        ],
-      })) as `0x${string}`;
+      // Pre-flight eth_call simulation from connected wallet to catch reverts BEFORE signing
+      try {
+        await simulateEthCall(address, info.curveAddr, data);
+      } catch (simErr) {
+        const reason = decodeRevertReason(simErr);
+        throw new Error(
+          reason
+            ? `Swap simulation reverted: ${reason}`
+            : 'Swap simulation reverted on GIWA Sepolia. Check allowance, balance, and slippage.',
+        );
+      }
+
+      setStatusMsg('Confirm swap in your wallet...');
+      let hash: `0x${string}`;
+      try {
+        hash = (await provider.request({
+          method: 'eth_sendTransaction',
+          params: [
+            {
+              from: address,
+              to: info.curveAddr,
+              data,
+              value: '0x0' as `0x${string}`,
+            },
+          ],
+        })) as `0x${string}`;
+      } catch (swapSendErr) {
+        const code = (swapSendErr as { code?: number })?.code;
+        if (code === 4001) {
+          setStatusMsg(null);
+          throw new Error(
+            `${inSymbol} approval is saved! Swap signature was canceled — click ${side === 'buy' ? 'Buy on Curve' : 'Sell on Curve'} anytime to finish in 1 click.`,
+          );
+        }
+        throw swapSendErr;
+      }
 
       setTxHash(hash);
       setStatusMsg('Swap broadcast on GIWA Sepolia. Waiting for confirmation...');
@@ -649,7 +741,9 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
         setStatusMsg('Swap still pending — check the explorer link below.');
       } else if (receipt.status === '0x0') {
         setStatusMsg(null);
-        setErrorMsg('Swap transaction reverted. Confirm allowance, WETH balance, and slippage tolerance.');
+        setErrorMsg(
+          'Swap transaction reverted on-chain (price may have moved while pending). Try refreshing the quote or increasing slippage.',
+        );
       } else {
         setStatusMsg(
           `Swap confirmed! (${side === 'buy' ? `WETH → ${info.baseSymbol}` : `${info.baseSymbol} → WETH`})`,
@@ -661,12 +755,23 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
       const rawMsg = err instanceof Error ? err.message : '';
       if (isRateLimitError(rawMsg)) {
         setErrorMsg(RPC_BUSY_MSG);
+      } else if (
+        rawMsg.startsWith('Insufficient ') ||
+        rawMsg.startsWith('Swap simulation reverted:') ||
+        rawMsg.startsWith('Approval ') ||
+        rawMsg.startsWith('Allowance ') ||
+        rawMsg.includes('approval is saved!')
+      ) {
+        setErrorMsg(rawMsg);
       } else if (isRevertLike(rawMsg)) {
-        setErrorMsg("Amount exceeds curve's remaining threshold or leaves dust — try a smaller amount.");
+        setErrorMsg(
+          decodeRevertReason(err) || "Amount exceeds curve's remaining threshold or leaves dust — try a smaller amount.",
+        );
       } else {
         setErrorMsg(friendlyRpcError(err, 'Swap failed.'));
       }
     } finally {
+      setTxStep('idle');
       setBusy(false);
     }
   }
@@ -907,51 +1012,115 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
           </label>
         </div>
 
-        {side === 'sell' && address && (
-          <div className="flex items-center gap-1.5">
-            <span className="text-[10px] text-graphite-500">Sell preset:</span>
-            {([25, 50, 100] as const).map((pct) => (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {side === 'sell' && address ? (
+            <div className="flex items-center gap-1.5">
+              <span className="text-[10px] text-graphite-500">Sell preset:</span>
+              {([25, 50, 100] as const).map((pct) => (
+                <button
+                  key={pct}
+                  type="button"
+                  onClick={() => handleSellPreset(pct)}
+                  className="rounded border border-graphite-100 bg-canvas px-2 py-0.5 text-[10px] font-medium text-graphite-700 hover:border-accent-600 hover:text-accent-600"
+                >
+                  {pct === 100 ? 'Max' : `${pct}%`}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <span />
+          )}
+
+          <div className="flex items-center gap-1">
+            <span className="text-[10px] text-graphite-500">Slippage:</span>
+            {SLIPPAGE_PRESETS.map((preset) => (
               <button
-                key={pct}
+                key={preset.bps}
                 type="button"
-                onClick={() => handleSellPreset(pct)}
-                className="rounded border border-graphite-100 bg-canvas px-2 py-0.5 text-[10px] font-medium text-graphite-700 hover:border-accent-600 hover:text-accent-600"
+                onClick={() => setSlippageBps(preset.bps)}
+                className={`rounded border px-1.5 py-0.5 text-[10px] font-medium transition ${
+                  slippageBps === preset.bps
+                    ? 'border-accent-600 bg-accent-50 text-accent-600'
+                    : 'border-graphite-100 bg-canvas text-graphite-700 hover:border-accent-600 hover:text-accent-600'
+                }`}
               >
-                {pct === 100 ? 'Max' : `${pct}%`}
+                {preset.label}
               </button>
             ))}
           </div>
+        </div>
+
+        {address && curveInfo && allowanceRaw !== null && (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+              needsApproval
+                ? 'border-amber-200 bg-amber-50 text-amber-900'
+                : 'border-emerald-200 bg-emerald-50/70 text-emerald-800'
+            }`}
+          >
+            <span>
+              {needsApproval
+                ? `Approve ${side === 'sell' ? baseSymbol : 'WETH'} before swapping`
+                : `${side === 'sell' ? baseSymbol : 'WETH'} allowance ready`}
+            </span>
+            <span dir="ltr" className="font-mono text-[10px]">
+              Allowance:{' '}
+              {allowanceRaw >= UNLIMITED_ALLOWANCE_THRESHOLD
+                ? 'Unlimited'
+                : `${formatUnits(allowanceRaw, side === 'sell' ? baseDecimals : 18, 4)} ${
+                    side === 'sell' ? baseSymbol : 'WETH'
+                  }`}
+            </span>
+          </div>
+        )}
+
+        {Number(slippageBps) >= 1000 && (
+          <p className="text-[10px] text-amber-600">
+            High slippage ({(Number(slippageBps) / 100).toFixed(1)}%) — your trade may execute at a significantly worse price.
+          </p>
         )}
       </div>
 
-      <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          disabled={busy || quoting || !curveInfo}
-          onClick={() => void handleQuote()}
-          className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-graphite-100 bg-canvas px-2.5 py-2 font-medium text-graphite-800 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${quoting ? 'animate-spin' : ''}`} />
-          Quote
-        </button>
-        {needsApproval && (
+      <div className="space-y-1.5">
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={busy || quoting || !curveInfo}
+            onClick={() => void handleQuote()}
+            className="inline-flex items-center justify-center gap-1 rounded-lg border border-graphite-100 bg-canvas px-3.5 py-2 font-medium text-graphite-800 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${quoting ? 'animate-spin' : ''}`} />
+            Quote
+          </button>
           <button
             type="button"
             disabled={busy || !address || !isOnGiwaSepolia || !curveInfo}
-            onClick={() => void handleApprove()}
-            className="flex-1 rounded-lg bg-amber-600 px-2.5 py-2 font-medium text-white hover:bg-amber-500 disabled:opacity-50"
+            onClick={() => void handleSwap()}
+            className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 font-medium text-white transition disabled:cursor-not-allowed disabled:bg-graphite-300 ${
+              needsApproval && txStep === 'idle'
+                ? 'bg-accent-600 hover:bg-accent-500 ring-1 ring-amber-400/50'
+                : 'bg-accent-600 hover:bg-accent-500'
+            }`}
           >
-            Approve
+            {txStep !== 'idle' && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
+            {txStep === 'approving'
+              ? 'Approving (1/2)...'
+              : txStep === 'swapping'
+                ? 'Swapping (2/2)...'
+                : needsApproval
+                  ? side === 'buy'
+                    ? 'Approve & Buy'
+                    : 'Approve & Sell'
+                  : side === 'buy'
+                    ? 'Buy on Curve'
+                    : 'Sell on Curve'}
           </button>
+        </div>
+        {needsApproval && txStep === 'idle' && (
+          <p className="text-center text-[10px] text-graphite-500">
+            2 wallet signatures: Approve {side === 'sell' ? baseSymbol : 'WETH'} → Swap
+          </p>
         )}
-        <button
-          type="button"
-          disabled={busy || !address || !isOnGiwaSepolia || !curveInfo}
-          onClick={() => void handleSwap()}
-          className="flex-1 rounded-lg bg-accent-600 px-2.5 py-2 font-medium text-white hover:bg-accent-500 disabled:bg-graphite-300"
-        >
-          {side === 'buy' ? 'Buy on Curve' : 'Sell on Curve'}
-        </button>
       </div>
 
       {/* Quick Wrap / Unwrap ETH <-> WETH */}
