@@ -1,8 +1,18 @@
 'use client';
 
-import React, { Suspense, useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { ChevronDown, ChevronRight, ExternalLink, Info, RefreshCw, ShieldAlert } from 'lucide-react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  RefreshCw,
+  ShieldAlert,
+  Sparkles,
+} from 'lucide-react';
 import { useWallet } from '@/components/WalletProvider';
 import { useI18n } from '@/i18n/I18nProvider';
 import { getExplorerAddressUrl, getExplorerTxUrl } from '@/config/chain';
@@ -12,14 +22,16 @@ import {
   LAST_CURVE_ADDRESS_STORAGE_KEY,
   RPC_BUSY_MSG,
   assertAddress,
-  curveStatusLabel,
   decodeAddress,
+  decodeRevertReason,
   decodeString,
   decodeUint256,
   encodeAlmmAddLiquidityToPosition,
   encodeAlmmCreatePosition,
   encodeAlmmRemoveLiquidity,
+  encodeAllowance,
   encodeApprove,
+  encodeBalanceOf,
   encodeCurveMigrate,
   encodeCurveRead,
   encodeDecimals,
@@ -29,15 +41,23 @@ import {
   friendlyRpcError,
   isRateLimitError,
   parseUnits,
+  simulateEthCall,
   waitForReceipt,
 } from '@/lib/ammora-onchain-encoder';
-import { discoverGiwaLaunches } from '@/lib/discover-giwa-launches';
+import {
+  discoverGiwaLaunches,
+  getDiscoverySnapshot,
+  subscribeDiscoveryState,
+  type DiscoveredLaunch,
+} from '@/lib/discover-giwa-launches';
 import { readSavedCurves, upsertSavedCurve, type SavedCurveEntry } from '@/lib/launched-tokens';
 import { getEthereumProvider, shortAddress } from '@/lib/wallet';
 
 const NOT_A_CURVE_MSG =
-  'This address is not an active bonding curve contract — paste the curve address (from Tokens minted on your launch tx).';
+  'This address is not an active bonding curve contract — choose a token from the dropdown or paste its curve address.';
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
+const MAX_UINT256 = (1n << 256n) - 1n;
+const UNLIMITED_ALLOWANCE_THRESHOLD = 1n << 255n;
 
 interface CurveStatusSnapshot {
   status: number;
@@ -51,7 +71,45 @@ interface CurveStatusSnapshot {
   migrationBaseThreshold: bigint;
 }
 
-type AlmmTab = 'add' | 'create' | 'remove';
+type LiquidityTab = 'add' | 'remove';
+type AddMode = 'create' | 'existing';
+type PoolFilterTab = 'ready' | 'upcoming';
+
+interface PoolListItem {
+  curveAddress: `0x${string}`;
+  tokenAddress: `0x${string}`;
+  symbol: string;
+  name?: string;
+  status: number;
+  quoteReserve: bigint;
+  migrationQuoteThreshold: bigint;
+  progressPct: number;
+  blockNumber: number;
+}
+
+function safeBigInt(val: string | undefined): bigint {
+  if (!val) return 0n;
+  try {
+    return BigInt(val);
+  } catch {
+    return 0n;
+  }
+}
+
+function computeProgressPct(quoteReserve: bigint, threshold: bigint): number {
+  if (threshold <= 0n) return 0;
+  return Math.max(0, Math.min(100, Number((quoteReserve * 10000n) / threshold) / 100));
+}
+
+function friendlyStatusBadge(status: number): { label: string; cls: string } {
+  if (status === 2) {
+    return { label: 'Ready to Graduate', cls: 'bg-emerald-50 text-emerald-700' };
+  }
+  if (status === 3) {
+    return { label: 'Graduated (Pool Live)', cls: 'bg-accent-50 text-accent-600' };
+  }
+  return { label: 'On Bonding Curve', cls: 'bg-amber-50 text-amber-800' };
+}
 
 function isRevertLike(msg: string): boolean {
   return /revert|call exception|invalid opcode|execution reverted|missing revert data/i.test(msg);
@@ -60,13 +118,17 @@ function isRevertLike(msg: string): boolean {
 function LiquidityContent() {
   const searchParams = useSearchParams();
   const initialCurve = searchParams.get('curve')?.trim() || '';
-
   const { address, isOnGiwaSepolia, connect, switchToGiwa } = useWallet();
 
-  // --- Curve Status & Migration state ---
+  // --- Curve Graduation state ---
   const [savedCurves, setSavedCurves] = useState<SavedCurveEntry[]>([]);
+  const [discoveredLaunches, setDiscoveredLaunches] = useState<DiscoveredLaunch[]>([]);
+  const [poolFilterTab, setPoolFilterTab] = useState<PoolFilterTab>('ready');
   const [discovering, setDiscovering] = useState(false);
-  const [showManualInput, setShowManualInput] = useState(false);
+  const [showManualCurve, setShowManualCurve] = useState(false);
+  const [showContractDetails, setShowContractDetails] = useState(false);
+  const userSelectedManuallyRef = useRef<boolean>(Boolean(initialCurve));
+  const autoSelectedReadyRef = useRef<boolean>(false);
 
   const [curveInput, setCurveInput] = useState(initialCurve);
   const [snapshot, setSnapshot] = useState<CurveStatusSnapshot | null>(null);
@@ -75,28 +137,77 @@ function LiquidityContent() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [txHash, setTxHash] = useState<`0x${string}` | null>(null);
 
-  // --- Live ALMM PositionManager state ---
-  const [almmTab, setAlmmTab] = useState<AlmmTab>('add');
-  const [almmTokenId, setAlmmTokenId] = useState('1');
-  const [almmPoolAddr, setAlmmPoolAddr] = useState('');
-  const [almmBinId, setAlmmBinId] = useState('0');
-  const [almmBaseAmount, setAlmmBaseAmount] = useState('0');
-  const [almmQuoteAmount, setAlmmQuoteAmount] = useState('0.001');
-  const [almmBaseDecimals, setAlmmBaseDecimals] = useState('9');
-  const [almmQuoteDecimals, setAlmmQuoteDecimals] = useState('18');
-  const [almmMinShares, setAlmmMinShares] = useState('0');
-  const [almmMaxBins, setAlmmMaxBins] = useState('16');
-  const [almmRawMode, setAlmmRawMode] = useState(false);
+  // --- Clean Liquidity Card state ---
+  const [showOverridePanel, setShowOverridePanel] = useState(false);
+  const [liqTab, setLiqTab] = useState<LiquidityTab>('add');
+  const [addMode, setAddMode] = useState<AddMode>('create');
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
-  // Quick Approve Token helper state
-  const [approveTokenAddr, setApproveTokenAddr] = useState<string>(GIWA_WETH_ADDRESS);
-  const [approveAmountRaw, setApproveAmountRaw] = useState('0.01');
-  const [approveDecimals, setApproveDecimals] = useState('18');
+  const [poolAddress, setPoolAddress] = useState('');
+  const [positionId, setPositionId] = useState('1');
+  const [baseAmountInput, setBaseAmountInput] = useState('');
+  const [wethAmountInput, setWethAmountInput] = useState('0.001');
+  const [removePct, setRemovePct] = useState<25 | 50 | 100>(100);
 
-  const [almmBusy, setAlmmBusy] = useState(false);
-  const [almmStatusMsg, setAlmmStatusMsg] = useState<string | null>(null);
-  const [almmErrorMsg, setAlmmErrorMsg] = useState<string | null>(null);
-  const [almmTxHash, setAlmmTxHash] = useState<`0x${string}` | null>(null);
+  // Advanced / power-user options (hidden cleanly inside accordion)
+  const [binIdInput, setBinIdInput] = useState('0');
+  const [minSharesInput, setMinSharesInput] = useState('0');
+  const [rawWeiMode, setRawWeiMode] = useState(false);
+  const [maxBinsOverride, setMaxBinsOverride] = useState('');
+
+  // Manual Approve helper inside Advanced accordion
+  const [manualApproveToken, setManualApproveToken] = useState<string>(GIWA_WETH_ADDRESS);
+  const [manualApproveAmount, setManualApproveAmount] = useState('0.01');
+  const [manualApproveDecimals, setManualApproveDecimals] = useState('18');
+
+  // Auto-synced wallet balances & allowances for the pair vs ALMM PositionManager
+  const [baseBalanceRaw, setBaseBalanceRaw] = useState<bigint | null>(null);
+  const [wethBalanceRaw, setWethBalanceRaw] = useState<bigint | null>(null);
+  const [baseAllowanceRaw, setBaseAllowanceRaw] = useState<bigint | null>(null);
+  const [wethAllowanceRaw, setWethAllowanceRaw] = useState<bigint | null>(null);
+
+  const [liqBusy, setLiqBusy] = useState(false);
+  const [liqStepLabel, setLiqStepLabel] = useState<string | null>(null);
+  const [liqStatusMsg, setLiqStatusMsg] = useState<string | null>(null);
+  const [liqErrorMsg, setLiqErrorMsg] = useState<string | null>(null);
+  const [liqTxHash, setLiqTxHash] = useState<`0x${string}` | null>(null);
+
+  const refreshPairState = useCallback(
+    async (snap: CurveStatusSnapshot | null) => {
+      if (!address || !snap) {
+        setBaseBalanceRaw(null);
+        setWethBalanceRaw(null);
+        setBaseAllowanceRaw(null);
+        setWethAllowanceRaw(null);
+        return;
+      }
+      try {
+        const [bBalHex, wBalHex, bAllowHex, wAllowHex] = await Promise.all([
+          ethCall(snap.baseToken, encodeBalanceOf(address), undefined, true),
+          ethCall(GIWA_WETH_ADDRESS, encodeBalanceOf(address), undefined, true),
+          ethCall(
+            snap.baseToken,
+            encodeAllowance(address, AMMORA_GIWA_ALMM_POSITION_MANAGER),
+            undefined,
+            true,
+          ),
+          ethCall(
+            GIWA_WETH_ADDRESS,
+            encodeAllowance(address, AMMORA_GIWA_ALMM_POSITION_MANAGER),
+            undefined,
+            true,
+          ),
+        ]);
+        setBaseBalanceRaw(decodeUint256(bBalHex));
+        setWethBalanceRaw(decodeUint256(wBalHex));
+        setBaseAllowanceRaw(decodeUint256(bAllowHex));
+        setWethAllowanceRaw(decodeUint256(wAllowHex));
+      } catch {
+        // leave previous values intact on transient RPC errors
+      }
+    },
+    [address],
+  );
 
   const loadCurveStatus = useCallback(async (rawAddr: string) => {
     setErrorMsg(null);
@@ -111,7 +222,7 @@ function LiquidityContent() {
     setBusy(true);
     try {
       const curveAddr = assertAddress(trimmed, 'Curve address');
-      const statusHex = await ethCall(curveAddr, encodeCurveRead('status'));
+      const statusHex = await ethCall(curveAddr, encodeCurveRead('status'), undefined, true);
       const status = Number(decodeUint256(statusHex));
       if (!(status === 1 || status === 2 || status === 3)) {
         setSnapshot(null);
@@ -119,7 +230,7 @@ function LiquidityContent() {
         return;
       }
 
-      const baseTokenHex = await ethCall(curveAddr, encodeCurveRead('baseToken'));
+      const baseTokenHex = await ethCall(curveAddr, encodeCurveRead('baseToken'), undefined, true);
       const baseToken = decodeAddress(baseTokenHex);
       if (baseToken.toLowerCase() === ZERO_ADDRESS) {
         setSnapshot(null);
@@ -127,23 +238,27 @@ function LiquidityContent() {
         return;
       }
 
-      const quoteTokenHex = await ethCall(curveAddr, encodeCurveRead('quoteToken'));
-      const baseResHex = await ethCall(curveAddr, encodeCurveRead('baseReserve'));
-      const quoteResHex = await ethCall(curveAddr, encodeCurveRead('quoteReserve'));
-      const migQuoteHex = await ethCall(curveAddr, encodeCurveRead('migrationQuoteThreshold'));
-      const migBaseHex = await ethCall(curveAddr, encodeCurveRead('migrationBaseThreshold'));
+      const [quoteTokenHex, baseResHex, quoteResHex, migQuoteHex, migBaseHex] = await Promise.all([
+        ethCall(curveAddr, encodeCurveRead('quoteToken'), undefined, true),
+        ethCall(curveAddr, encodeCurveRead('baseReserve'), undefined, true),
+        ethCall(curveAddr, encodeCurveRead('quoteReserve'), undefined, true),
+        ethCall(curveAddr, encodeCurveRead('migrationQuoteThreshold'), undefined, true),
+        ethCall(curveAddr, encodeCurveRead('migrationBaseThreshold'), undefined, true),
+      ]);
 
       let baseDecimals = 9;
       let baseSymbol = 'TOKEN';
       try {
-        const decHex = await ethCall(baseToken, encodeDecimals());
-        const symHex = await ethCall(baseToken, encodeSymbol());
+        const [decHex, symHex] = await Promise.all([
+          ethCall(baseToken, encodeDecimals(), undefined, true),
+          ethCall(baseToken, encodeSymbol(), undefined, true),
+        ]);
         const dec = Number(decodeUint256(decHex));
         if (Number.isInteger(dec) && dec >= 0 && dec <= 18) baseDecimals = dec;
         const sym = decodeString(symHex);
         if (sym) baseSymbol = sym;
       } catch {
-        baseDecimals = 9;
+        // keep safe defaults
       }
 
       const next: CurveStatusSnapshot = {
@@ -158,7 +273,10 @@ function LiquidityContent() {
         migrationBaseThreshold: decodeUint256(migBaseHex),
       };
       setSnapshot(next);
-      setAlmmBaseDecimals(String(baseDecimals));
+      setShowOverridePanel(false);
+      setManualApproveToken(baseToken);
+      setManualApproveDecimals(String(baseDecimals));
+
       const updated = upsertSavedCurve({
         curveAddress: curveAddr,
         tokenAddress: baseToken,
@@ -171,7 +289,6 @@ function LiquidityContent() {
       } catch {
         // ignore storage errors
       }
-      setStatusMsg(`Loaded live curve status: ${curveStatusLabel(next.status)} (${baseSymbol}).`);
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : '';
       setSnapshot(null);
@@ -181,43 +298,147 @@ function LiquidityContent() {
     }
   }, []);
 
-  const runDiscovery = useCallback(
-    async (force = false) => {
-      setDiscovering(true);
-      try {
-        await discoverGiwaLaunches({ force });
-        const refreshed = readSavedCurves();
-        setSavedCurves(refreshed);
-        if (!initialCurve && refreshed[0]) {
-          setCurveInput((prev) => prev.trim() || refreshed[0]?.curveAddress || '');
-        }
-      } catch (err) {
-        setSavedCurves(readSavedCurves());
-        const rawMsg = err instanceof Error ? err.message : '';
-        if (isRateLimitError(rawMsg)) {
-          setErrorMsg(RPC_BUSY_MSG);
-        }
-      } finally {
-        setDiscovering(false);
+  const allPools = useMemo<PoolListItem[]>(() => {
+    const byAddress = new Map<string, PoolListItem>();
+
+    // Seed from live discovered launches (richer metadata: reserves, thresholds, blockNumber)
+    for (const item of discoveredLaunches) {
+      const qr = safeBigInt(item.quoteReserve);
+      const thr = safeBigInt(item.migrationQuoteThreshold);
+      byAddress.set(item.curveAddress.toLowerCase(), {
+        curveAddress: item.curveAddress,
+        tokenAddress: item.tokenAddress,
+        symbol: item.symbol || 'TOKEN',
+        name: item.name,
+        status: item.status,
+        quoteReserve: qr,
+        migrationQuoteThreshold: thr,
+        progressPct: computeProgressPct(qr, thr),
+        blockNumber: item.blockNumber || 0,
+      });
+    }
+
+    // Merge local saved / freshly graduated curves so local status overrides stay instant
+    for (const saved of savedCurves) {
+      const key = saved.curveAddress.toLowerCase();
+      const existing = byAddress.get(key);
+      if (existing) {
+        const nextStatus =
+          typeof saved.status === 'number' && saved.status > existing.status ? saved.status : existing.status;
+        byAddress.set(key, {
+          ...existing,
+          symbol: saved.symbol || existing.symbol,
+          name: saved.name || existing.name,
+          status: nextStatus,
+        });
+      } else {
+        byAddress.set(key, {
+          curveAddress: saved.curveAddress,
+          tokenAddress: saved.tokenAddress,
+          symbol: saved.symbol || 'TOKEN',
+          name: saved.name,
+          status: typeof saved.status === 'number' ? saved.status : 1,
+          quoteReserve: 0n,
+          migrationQuoteThreshold: 0n,
+          progressPct: 0,
+          blockNumber: 0,
+        });
       }
-    },
-    [initialCurve],
-  );
+    }
+
+    return Array.from(byAddress.values());
+  }, [discoveredLaunches, savedCurves]);
+
+  const readyPools = useMemo<PoolListItem[]>(() => {
+    return allPools
+      .filter((p) => p.status === 3)
+      .sort((a, b) => {
+        if (b.quoteReserve !== a.quoteReserve) return b.quoteReserve > a.quoteReserve ? 1 : -1;
+        return b.blockNumber - a.blockNumber;
+      });
+  }, [allPools]);
+
+  const upcomingCurves = useMemo<PoolListItem[]>(() => {
+    return allPools
+      .filter((p) => p.status !== 3)
+      .sort((a, b) => {
+        // Pin status === 2 (Ready to Graduate) right at the top
+        const aReady = a.status === 2 ? 1 : 0;
+        const bReady = b.status === 2 ? 1 : 0;
+        if (bReady !== aReady) return bReady - aReady;
+        // Sort closest to 100% graduation first
+        if (b.progressPct !== a.progressPct) return b.progressPct - a.progressPct;
+        if (b.quoteReserve !== a.quoteReserve) return b.quoteReserve > a.quoteReserve ? 1 : -1;
+        return b.blockNumber - a.blockNumber;
+      });
+  }, [allPools]);
+
+  const visiblePools = poolFilterTab === 'ready' ? readyPools : upcomingCurves;
+
+  const runDiscovery = useCallback(async (force = false) => {
+    setDiscovering(true);
+    try {
+      await discoverGiwaLaunches({ force });
+      setSavedCurves(readSavedCurves());
+    } catch (err) {
+      setSavedCurves(readSavedCurves());
+      const rawMsg = err instanceof Error ? err.message : '';
+      if (isRateLimitError(rawMsg)) {
+        setErrorMsg(RPC_BUSY_MSG);
+      }
+    } finally {
+      setDiscovering(false);
+    }
+  }, []);
+
+  // Subscribe to the shared pub/sub discovery store for live streaming updates
+  useEffect(() => {
+    const initialSnap = getDiscoverySnapshot();
+    if (initialSnap.launches.length > 0) {
+      setDiscoveredLaunches(initialSnap.launches);
+    }
+    setDiscovering(initialSnap.loading);
+
+    const unsubscribe = subscribeDiscoveryState((nextSnap) => {
+      setDiscoveredLaunches(nextSnap.launches);
+      setDiscovering(nextSnap.loading);
+    });
+    return unsubscribe;
+  }, []);
 
   useEffect(() => {
     const local = readSavedCurves();
     setSavedCurves(local);
     if (initialCurve) {
+      userSelectedManuallyRef.current = true;
       setCurveInput(initialCurve);
       void loadCurveStatus(initialCurve);
-    } else if (local[0]) {
-      setCurveInput(local[0].curveAddress);
-      void loadCurveStatus(local[0].curveAddress);
     }
     void runDiscovery(false);
   }, [initialCurve, loadCurveStatus, runDiscovery]);
 
-  async function handleMigrate() {
+  // Auto-select the first Ready Pool whenever pools stream in if nothing is manually selected yet
+  useEffect(() => {
+    if (userSelectedManuallyRef.current) return;
+    if (readyPools.length > 0 && !autoSelectedReadyRef.current) {
+      autoSelectedReadyRef.current = true;
+      const topReady = readyPools[0];
+      setCurveInput(topReady.curveAddress);
+      void loadCurveStatus(topReady.curveAddress);
+    }
+  }, [readyPools, loadCurveStatus]);
+
+  // If the user explicitly passed ?curve=..., sync the filter tab once its status loads
+  useEffect(() => {
+    if (!initialCurve || !snapshot) return;
+    setPoolFilterTab(snapshot.status === 3 ? 'ready' : 'upcoming');
+  }, [initialCurve, snapshot]);
+
+  useEffect(() => {
+    void refreshPairState(snapshot);
+  }, [address, snapshot, refreshPairState]);
+
+  async function handleGraduate() {
     setErrorMsg(null);
     setStatusMsg(null);
     setTxHash(null);
@@ -227,7 +448,7 @@ function LiquidityContent() {
       return;
     }
     if (!snapshot || snapshot.status !== 2) {
-      setErrorMsg('Migration is only enabled when curve status() === 2 (ReadyToMigrate).');
+      setErrorMsg('This token is not ready to graduate yet (funding must reach 100%).');
       return;
     }
 
@@ -235,6 +456,13 @@ function LiquidityContent() {
     try {
       const curveAddr = assertAddress(curveInput, 'Curve address');
       const data = encodeCurveMigrate();
+
+      try {
+        await simulateEthCall(address, curveAddr, data);
+      } catch (simErr) {
+        const reason = decodeRevertReason(simErr);
+        throw new Error(reason ? `Graduation simulation failed: ${reason}` : 'Graduation simulation reverted.');
+      }
 
       const hash = (await provider.request({
         method: 'eth_sendTransaction',
@@ -249,753 +477,1251 @@ function LiquidityContent() {
       })) as `0x${string}`;
 
       setTxHash(hash);
-      setStatusMsg('Migration broadcast on GIWA Sepolia. Waiting for confirmation...');
+      setStatusMsg('Graduating token to ALMM pool on GIWA Sepolia...');
       const receipt = await waitForReceipt(hash);
       if (!receipt) {
-        setStatusMsg('Migration still pending — check explorer link below.');
+        setStatusMsg('Graduation transaction is still pending — check explorer below.');
       } else if (receipt.status !== '0x1') {
         setStatusMsg(null);
-        setErrorMsg('Migration transaction reverted on GIWA Sepolia.');
+        setErrorMsg('Graduation transaction reverted on-chain.');
       } else {
-        setStatusMsg('Curve migrated! Reload status to confirm status() === 3 (Migrated).');
+        setStatusMsg('Token graduated! Pool is now live on ALMM.');
+        const updatedList = upsertSavedCurve({
+          curveAddress: curveAddr,
+          tokenAddress: snapshot.baseToken,
+          symbol: snapshot.baseSymbol,
+          status: 3,
+        });
+        setSavedCurves(updatedList);
         setSnapshot({ ...snapshot, status: 3 });
+        setPoolFilterTab('ready');
+        setCurveInput(curveAddr);
+        userSelectedManuallyRef.current = true;
+        void loadCurveStatus(curveAddr);
+        void runDiscovery(true);
       }
     } catch (err) {
-      setErrorMsg(friendlyRpcError(err, 'Migration failed.'));
+      setErrorMsg(friendlyRpcError(err, 'Graduation failed.'));
     } finally {
       setBusy(false);
     }
   }
 
-  function parseDepositFields() {
-    const binIdNum = Number.parseInt(almmBinId.trim(), 10);
-    if (!Number.isInteger(binIdNum) || binIdNum < -8388608 || binIdNum > 8388607) {
-      throw new Error('Bin ID must be an int24 integer between -8388608 and 8388607.');
-    }
-
-    let baseAmt: bigint;
-    let quoteAmt: bigint;
-    if (almmRawMode) {
-      baseAmt = BigInt(almmBaseAmount.trim() || '0');
-      quoteAmt = BigInt(almmQuoteAmount.trim() || '0');
-    } else {
-      const bDec = Number.parseInt(almmBaseDecimals.trim() || '9', 10);
-      const qDec = Number.parseInt(almmQuoteDecimals.trim() || '18', 10);
-      baseAmt = parseUnits(almmBaseAmount.trim() || '0', bDec);
-      quoteAmt = parseUnits(almmQuoteAmount.trim() || '0', qDec);
-    }
-    if (baseAmt <= 0n && quoteAmt <= 0n) {
-      throw new Error('Enter a Base Amount or Quote Amount greater than 0.');
-    }
-
-    const minShares = BigInt(almmMinShares.trim() || '0');
-    if (minShares < 0n) {
-      throw new Error('Minimum Shares must be >= 0.');
-    }
-
-    return {
-      binId: binIdNum,
-      baseAmount: baseAmt,
-      quoteAmount: quoteAmt,
-      minimumShares: minShares,
-    };
-  }
-
-  async function sendAlmmTx(
-    to: `0x${string}`,
-    data: `0x${string}`,
-    pendingText: string,
-    successText: string,
-    revertText: string,
-  ) {
-    setAlmmErrorMsg(null);
-    setAlmmStatusMsg(null);
-    setAlmmTxHash(null);
-    const provider = getEthereumProvider();
-    if (!provider || !address) {
-      setAlmmErrorMsg('Connect your browser wallet first.');
+  function applyPairPreset(asset: 'base' | 'weth', pct: 25 | 50 | 100) {
+    if (!snapshot) return;
+    const rawBal = asset === 'base' ? baseBalanceRaw : wethBalanceRaw;
+    const dec = asset === 'base' ? snapshot.baseDecimals : 18;
+    const sym = asset === 'base' ? snapshot.baseSymbol : 'WETH';
+    if (!rawBal || rawBal <= 0n) {
+      setLiqErrorMsg(`No ${sym} balance in your connected wallet.`);
       return;
     }
-    setAlmmBusy(true);
+    const rawAmt = pct === 100 ? rawBal : (rawBal * BigInt(pct)) / 100n;
+    const formatted = rawWeiMode ? rawAmt.toString() : formatUnits(rawAmt, dec, dec);
+    if (asset === 'base') setBaseAmountInput(formatted);
+    else setWethAmountInput(formatted);
+    setLiqErrorMsg(null);
+  }
+
+  // Determine exact required approvals for current Add Liquidity amounts
+  let parsedBaseAmt = 0n;
+  let parsedWethAmt = 0n;
+  let baseNeedsApproval = false;
+  let wethNeedsApproval = false;
+  try {
+    if (snapshot && baseAmountInput.trim()) {
+      parsedBaseAmt = rawWeiMode
+        ? BigInt(baseAmountInput.trim())
+        : parseUnits(baseAmountInput.trim(), snapshot.baseDecimals);
+      if (parsedBaseAmt > 0n && baseAllowanceRaw !== null && baseAllowanceRaw < parsedBaseAmt) {
+        baseNeedsApproval = true;
+      }
+    }
+  } catch {
+    parsedBaseAmt = 0n;
+  }
+  try {
+    if (wethAmountInput.trim()) {
+      parsedWethAmt = rawWeiMode ? BigInt(wethAmountInput.trim()) : parseUnits(wethAmountInput.trim(), 18);
+      if (parsedWethAmt > 0n && wethAllowanceRaw !== null && wethAllowanceRaw < parsedWethAmt) {
+        wethNeedsApproval = true;
+      }
+    }
+  } catch {
+    parsedWethAmt = 0n;
+  }
+
+  const approvalsNeededCount = (baseNeedsApproval ? 1 : 0) + (wethNeedsApproval ? 1 : 0);
+
+  async function handleAddLiquidity() {
+    setLiqErrorMsg(null);
+    setLiqStatusMsg(null);
+    setLiqTxHash(null);
+    const provider = getEthereumProvider();
+    if (!provider || !address) {
+      setLiqErrorMsg('Connect your browser wallet first.');
+      return;
+    }
+    if (!snapshot) {
+      setLiqErrorMsg('Select a token first.');
+      return;
+    }
+
+    setLiqBusy(true);
     try {
+      const baseDec = snapshot.baseDecimals;
+      const baseAmt = baseAmountInput.trim()
+        ? rawWeiMode
+          ? BigInt(baseAmountInput.trim())
+          : parseUnits(baseAmountInput.trim(), baseDec)
+        : 0n;
+      const wethAmt = wethAmountInput.trim()
+        ? rawWeiMode
+          ? BigInt(wethAmountInput.trim())
+          : parseUnits(wethAmountInput.trim(), 18)
+        : 0n;
+
+      if (baseAmt <= 0n && wethAmt <= 0n) {
+        throw new Error(`Enter an amount of ${snapshot.baseSymbol} or WETH greater than 0.`);
+      }
+
+      if (addMode === 'create') {
+        assertAddress(poolAddress, 'Graduated pool address');
+      } else {
+        const idCheck = BigInt(positionId.trim() || '0');
+        if (idCheck <= 0n) {
+          throw new Error('Enter a valid Position ID (positive integer).');
+        }
+      }
+
+      const binId = Number.parseInt(binIdInput.trim() || '0', 10);
+      if (!Number.isInteger(binId) || binId < -8388608 || binId > 8388607) {
+        throw new Error('Bin ID must be a valid int24 integer.');
+      }
+      const minimumShares = BigInt(minSharesInput.trim() || '0');
+
+      // Sequential Rabby-style auto-approvals for whichever tokens need it
+      const tokensToApprove: Array<{
+        symbol: string;
+        token: `0x${string}`;
+        needed: bigint;
+        decimals: number;
+        isBase: boolean;
+      }> = [];
+
+      if (baseAmt > 0n) {
+        let curAllow = baseAllowanceRaw ?? 0n;
+        try {
+          const hex = await ethCall(
+            snapshot.baseToken,
+            encodeAllowance(address, AMMORA_GIWA_ALMM_POSITION_MANAGER),
+            undefined,
+            true,
+          );
+          curAllow = decodeUint256(hex);
+          setBaseAllowanceRaw(curAllow);
+        } catch {
+          // keep cached allowance
+        }
+        if (curAllow < baseAmt) {
+          tokensToApprove.push({
+            symbol: snapshot.baseSymbol,
+            token: snapshot.baseToken,
+            needed: baseAmt,
+            decimals: baseDec,
+            isBase: true,
+          });
+        }
+      }
+
+      if (wethAmt > 0n) {
+        let curAllow = wethAllowanceRaw ?? 0n;
+        try {
+          const hex = await ethCall(
+            GIWA_WETH_ADDRESS,
+            encodeAllowance(address, AMMORA_GIWA_ALMM_POSITION_MANAGER),
+            undefined,
+            true,
+          );
+          curAllow = decodeUint256(hex);
+          setWethAllowanceRaw(curAllow);
+        } catch {
+          // keep cached allowance
+        }
+        if (curAllow < wethAmt) {
+          tokensToApprove.push({
+            symbol: 'WETH',
+            token: GIWA_WETH_ADDRESS,
+            needed: wethAmt,
+            decimals: 18,
+            isBase: false,
+          });
+        }
+      }
+
+      const totalSteps = tokensToApprove.length + 1;
+      for (let i = 0; i < tokensToApprove.length; i++) {
+        const item = tokensToApprove[i];
+        const stepNum = i + 1;
+        setLiqStepLabel(`Approving ${item.symbol} (${stepNum}/${totalSteps})...`);
+        setLiqStatusMsg(`Step ${stepNum}/${totalSteps}: Confirm ${item.symbol} approval in your wallet...`);
+
+        const approveData = encodeApprove(AMMORA_GIWA_ALMM_POSITION_MANAGER, MAX_UINT256);
+        let aHash: `0x${string}`;
+        try {
+          aHash = (await provider.request({
+            method: 'eth_sendTransaction',
+            params: [
+              {
+                from: address,
+                to: item.token,
+                data: approveData,
+                value: '0x0' as `0x${string}`,
+              },
+            ],
+          })) as `0x${string}`;
+        } catch (err) {
+          const code = (err as { code?: number })?.code;
+          if (code === 4001) {
+            throw new Error(`Approval for ${item.symbol} canceled. Deposit was not submitted.`);
+          }
+          throw new Error(friendlyRpcError(err, `Failed to approve ${item.symbol}.`));
+        }
+
+        setLiqTxHash(aHash);
+        const receipt = await waitForReceipt(aHash);
+        if (!receipt) {
+          throw new Error(`${item.symbol} approval is still pending — wait for confirmation and click again.`);
+        }
+        if (receipt.status !== '0x1') {
+          throw new Error(`${item.symbol} approval transaction reverted on-chain.`);
+        }
+
+        if (item.isBase) setBaseAllowanceRaw(MAX_UINT256);
+        else setWethAllowanceRaw(MAX_UINT256);
+      }
+
+      // Final step: deposit liquidity automatically
+      setLiqStepLabel(totalSteps > 1 ? `Adding Liquidity (${totalSteps}/${totalSteps})...` : 'Adding Liquidity...');
+      setLiqStatusMsg('Simulating liquidity deposit on GIWA Sepolia...');
+
+      const deadline = BigInt(Math.floor(Date.now() / 1000) + 1200);
+      const deposits = [{ binId, baseAmount: baseAmt, quoteAmount: wethAmt, minimumShares }];
+      const data =
+        addMode === 'create'
+          ? encodeAlmmCreatePosition({
+              pool: assertAddress(poolAddress, 'Graduated pool address'),
+              deposits,
+              recipient: address,
+              deadline,
+            })
+          : encodeAlmmAddLiquidityToPosition({
+              tokenId: BigInt(positionId.trim()),
+              deposits,
+              deadline,
+            });
+
+      try {
+        await simulateEthCall(address, AMMORA_GIWA_ALMM_POSITION_MANAGER, data);
+      } catch (simErr) {
+        const reason = decodeRevertReason(simErr);
+        throw new Error(
+          reason
+            ? `Deposit simulation reverted: ${reason}`
+            : 'Deposit simulation reverted — verify the pool address / position ID and token balances.',
+        );
+      }
+
+      setLiqStatusMsg('Confirm liquidity deposit in your wallet...');
+      let hash: `0x${string}`;
+      try {
+        hash = (await provider.request({
+          method: 'eth_sendTransaction',
+          params: [
+            {
+              from: address,
+              to: AMMORA_GIWA_ALMM_POSITION_MANAGER,
+              data,
+              value: '0x0' as `0x${string}`,
+            },
+          ],
+        })) as `0x${string}`;
+      } catch (sendErr) {
+        const code = (sendErr as { code?: number })?.code;
+        if (code === 4001) {
+          throw new Error(
+            'Approvals are saved! Deposit signature was canceled — click Add Liquidity anytime to finish in 1 click.',
+          );
+        }
+        throw sendErr;
+      }
+
+      setLiqTxHash(hash);
+      setLiqStatusMsg('Deposit broadcast on GIWA Sepolia. Waiting for confirmation...');
+      const receipt = await waitForReceipt(hash);
+      if (!receipt) {
+        setLiqStatusMsg('Transaction still pending — track it on the explorer link below.');
+      } else if (receipt.status !== '0x1') {
+        setLiqStatusMsg(null);
+        setLiqErrorMsg('Liquidity deposit reverted on-chain.');
+      } else {
+        setLiqStatusMsg('Liquidity added successfully!');
+        void refreshPairState(snapshot);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (isRevertLike(msg)) {
+        setLiqErrorMsg(decodeRevertReason(err) || 'Liquidity deposit reverted on-chain.');
+      } else {
+        setLiqErrorMsg(friendlyRpcError(err, 'Failed to add liquidity.'));
+      }
+    } finally {
+      setLiqStepLabel(null);
+      setLiqBusy(false);
+    }
+  }
+
+  async function handleRemoveLiquidity() {
+    setLiqErrorMsg(null);
+    setLiqStatusMsg(null);
+    setLiqTxHash(null);
+    const provider = getEthereumProvider();
+    if (!provider || !address) {
+      setLiqErrorMsg('Connect your browser wallet first.');
+      return;
+    }
+
+    setLiqBusy(true);
+    setLiqStepLabel('Removing Liquidity...');
+    try {
+      const id = BigInt(positionId.trim() || '0');
+      if (id <= 0n) {
+        throw new Error('Enter a valid Position ID.');
+      }
+      const computedBins = maxBinsOverride.trim()
+        ? Number.parseInt(maxBinsOverride.trim(), 10)
+        : removePct === 100
+          ? 16
+          : removePct === 50
+            ? 8
+            : 4;
+      if (!Number.isInteger(computedBins) || computedBins <= 0 || computedBins > 65535) {
+        throw new Error('Max bins must be between 1 and 65535.');
+      }
+      const deadline = BigInt(Math.floor(Date.now() / 1000) + 1200);
+      const data = encodeAlmmRemoveLiquidity({
+        tokenId: id,
+        maxBins: computedBins,
+        recipient: address,
+        deadline,
+      });
+
+      try {
+        await simulateEthCall(address, AMMORA_GIWA_ALMM_POSITION_MANAGER, data);
+      } catch (simErr) {
+        const reason = decodeRevertReason(simErr);
+        throw new Error(
+          reason
+            ? `Remove simulation reverted: ${reason}`
+            : 'Remove simulation reverted — confirm you own this Position ID.',
+        );
+      }
+
       const hash = (await provider.request({
         method: 'eth_sendTransaction',
         params: [
           {
             from: address,
-            to,
+            to: AMMORA_GIWA_ALMM_POSITION_MANAGER,
             data,
             value: '0x0' as `0x${string}`,
           },
         ],
       })) as `0x${string}`;
 
-      setAlmmTxHash(hash);
-      setAlmmStatusMsg(pendingText);
+      setLiqTxHash(hash);
+      setLiqStatusMsg('Removal broadcast on GIWA Sepolia. Waiting for confirmation...');
       const receipt = await waitForReceipt(hash);
       if (!receipt) {
-        setAlmmStatusMsg('Transaction still pending — check explorer link below.');
+        setLiqStatusMsg('Removal still pending — check explorer below.');
       } else if (receipt.status !== '0x1') {
-        setAlmmStatusMsg(null);
-        setAlmmErrorMsg(revertText);
+        setLiqStatusMsg(null);
+        setLiqErrorMsg('Remove liquidity transaction reverted on-chain.');
       } else {
-        setAlmmStatusMsg(successText);
+        setLiqStatusMsg('Liquidity removed to your wallet!');
+        void refreshPairState(snapshot);
       }
     } catch (err) {
-      const rawMsg = err instanceof Error ? err.message : '';
-      setAlmmErrorMsg(
-        isRevertLike(rawMsg) ? revertText : friendlyRpcError(err, 'ALMM transaction failed.'),
-      );
+      setLiqErrorMsg(friendlyRpcError(err, 'Failed to remove liquidity.'));
     } finally {
-      setAlmmBusy(false);
+      setLiqStepLabel(null);
+      setLiqBusy(false);
     }
   }
 
-  async function handleApproveToken() {
-    let tokenAddr: `0x${string}`;
-    let amt: bigint;
-    try {
-      tokenAddr = assertAddress(approveTokenAddr, 'Token address');
-      const dec = Number.parseInt(approveDecimals.trim() || '18', 10);
-      amt = parseUnits(approveAmountRaw.trim() || '0', dec);
-      if (amt <= 0n) throw new Error('Approval amount must be greater than 0.');
-    } catch (err) {
-      setAlmmErrorMsg(err instanceof Error ? err.message : 'Invalid approval input.');
+  async function handleManualApprove() {
+    setLiqErrorMsg(null);
+    setLiqStatusMsg(null);
+    setLiqTxHash(null);
+    const provider = getEthereumProvider();
+    if (!provider || !address) {
+      setLiqErrorMsg('Connect your browser wallet first.');
       return;
     }
-    await sendAlmmTx(
-      tokenAddr,
-      encodeApprove(AMMORA_GIWA_ALMM_POSITION_MANAGER, amt),
-      `Approving token ${shortAddress(tokenAddr)} for PositionManager...`,
-      `Approved ${approveAmountRaw} for ALMM PositionManager (${shortAddress(AMMORA_GIWA_ALMM_POSITION_MANAGER)}).`,
-      'Token approval reverted.',
-    );
-  }
 
-  async function handleAddLiquidity() {
-    let tokenId: bigint;
-    let deposit;
+    setLiqBusy(true);
     try {
-      tokenId = BigInt(almmTokenId.trim() || '0');
-      if (tokenId < 0n) throw new Error('tokenId must be a non-negative integer.');
-      deposit = parseDepositFields();
-    } catch (err) {
-      setAlmmErrorMsg(err instanceof Error ? err.message : 'Invalid Add Liquidity parameters.');
-      return;
-    }
-    const deadline = BigInt(Math.floor(Date.now() / 1000) + 1200);
-    const data = encodeAlmmAddLiquidityToPosition({
-      tokenId,
-      deposits: [deposit],
-      deadline,
-    });
-    await sendAlmmTx(
-      AMMORA_GIWA_ALMM_POSITION_MANAGER,
-      data,
-      `Adding liquidity to Position #${tokenId.toString()} (bin ${deposit.binId})...`,
-      `Liquidity added to Position #${tokenId.toString()}!`,
-      'addLiquidityToPosition reverted. Verify tokenId ownership, binId, token balances, and approvals to PositionManager.',
-    );
-  }
+      const tokenAddr = assertAddress(manualApproveToken, 'Token address');
+      const dec = Number.parseInt(manualApproveDecimals, 10);
+      if (!Number.isInteger(dec) || dec < 0 || dec > 18) {
+        throw new Error('Decimals must be between 0 and 18.');
+      }
+      const amt = parseUnits(manualApproveAmount, dec);
+      if (amt <= 0n) {
+        throw new Error('Enter an approval amount greater than 0.');
+      }
+      const data = encodeApprove(AMMORA_GIWA_ALMM_POSITION_MANAGER, amt);
+      const hash = (await provider.request({
+        method: 'eth_sendTransaction',
+        params: [
+          {
+            from: address,
+            to: tokenAddr,
+            data,
+            value: '0x0' as `0x${string}`,
+          },
+        ],
+      })) as `0x${string}`;
 
-  async function handleCreatePosition() {
-    if (!address) {
-      setAlmmErrorMsg('Connect your browser wallet first.');
-      return;
-    }
-    let pool: `0x${string}`;
-    let deposit;
-    try {
-      pool = assertAddress(almmPoolAddr, 'ALMM Pool address');
-      deposit = parseDepositFields();
-    } catch (err) {
-      setAlmmErrorMsg(err instanceof Error ? err.message : 'Invalid Create Position parameters.');
-      return;
-    }
-    const deadline = BigInt(Math.floor(Date.now() / 1000) + 1200);
-    const data = encodeAlmmCreatePosition({
-      pool,
-      deposits: [deposit],
-      recipient: address,
-      deadline,
-    });
-    await sendAlmmTx(
-      AMMORA_GIWA_ALMM_POSITION_MANAGER,
-      data,
-      `Creating ALMM position in pool ${shortAddress(pool)} (bin ${deposit.binId})...`,
-      'ALMM position created! Check the explorer link for your Position NFT tokenId.',
-      'createPosition reverted. Verify the ALMM pool address, binId, token balances, and approvals to PositionManager.',
-    );
-  }
-
-  async function handleRemoveLiquidity() {
-    if (!address) {
-      setAlmmErrorMsg('Connect your browser wallet first.');
-      return;
-    }
-    let tokenId: bigint;
-    let maxBins: number;
-    try {
-      tokenId = BigInt(almmTokenId.trim() || '0');
-      if (tokenId < 0n) throw new Error('tokenId must be a non-negative integer.');
-      maxBins = Number.parseInt(almmMaxBins.trim() || '16', 10);
-      if (!Number.isInteger(maxBins) || maxBins < 1 || maxBins > 65535) {
-        throw new Error('Max Bins must be an integer between 1 and 65535.');
+      setLiqTxHash(hash);
+      setLiqStatusMsg('Approval broadcast. Waiting for confirmation...');
+      const receipt = await waitForReceipt(hash);
+      if (!receipt) {
+        setLiqStatusMsg('Approval still pending — check explorer below.');
+      } else if (receipt.status !== '0x1') {
+        setLiqStatusMsg(null);
+        setLiqErrorMsg('Manual approval reverted.');
+      } else {
+        setLiqStatusMsg(`Approved ${manualApproveAmount} tokens for ALMM PositionManager.`);
+        void refreshPairState(snapshot);
       }
     } catch (err) {
-      setAlmmErrorMsg(err instanceof Error ? err.message : 'Invalid Remove Liquidity parameters.');
-      return;
+      setLiqErrorMsg(friendlyRpcError(err, 'Approval failed.'));
+    } finally {
+      setLiqBusy(false);
     }
-    const deadline = BigInt(Math.floor(Date.now() / 1000) + 1200);
-    const data = encodeAlmmRemoveLiquidity({
-      tokenId,
-      maxBins,
-      recipient: address,
-      deadline,
-    });
-    await sendAlmmTx(
-      AMMORA_GIWA_ALMM_POSITION_MANAGER,
-      data,
-      `Removing liquidity from Position #${tokenId.toString()} (maxBins=${maxBins})...`,
-      `Liquidity removed from Position #${tokenId.toString()}!`,
-      'removeLiquidity reverted. Verify you own this Position NFT tokenId.',
-    );
   }
 
-  let progressPercent = 0;
-  if (snapshot && snapshot.migrationQuoteThreshold > 0n) {
-    const pct = Number((snapshot.quoteReserve * 10000n) / snapshot.migrationQuoteThreshold) / 100;
-    progressPercent = Math.max(0, Math.min(100, pct));
-  }
+  const progressPct =
+    snapshot && snapshot.migrationQuoteThreshold > 0n
+      ? Math.max(
+          0,
+          Math.min(
+            100,
+            Number((snapshot.quoteReserve * 10000n) / snapshot.migrationQuoteThreshold) / 100,
+          ),
+        )
+      : 0;
+
+  const badge = snapshot ? friendlyStatusBadge(snapshot.status) : null;
+  const isGraduated = snapshot?.status === 3;
+  const showLiquidityForm = isGraduated || showOverridePanel;
+
+  const activeCurveHref = curveInput.trim() ? `/swap?curve=${curveInput.trim()}` : '/swap';
 
   return (
     <div className="space-y-6">
-      {/* 1. Live Curve Status & Migration */}
-      <section className="space-y-4 rounded-xl border border-accent-100 bg-surface p-5 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* CARD 1 — Token Graduation (Curve → Pool) */}
+      <section className="space-y-5 rounded-xl border border-graphite-100 bg-surface p-5 lg:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold text-graphite-900">Live Curve Status & Migration</h2>
-            <p className="text-[11px] text-graphite-500">
-              Auto-discovered from GIWA Sepolia <code>ALCSegmentedFactoryV4</code> logs.
+            <h2 className="text-base font-semibold text-graphite-900 lg:text-lg">
+              Token Graduation (Curve → Pool)
+            </h2>
+            <p className="mt-0.5 text-xs text-graphite-500 sm:text-sm">
+              Track bonding curve funding progress. Once WETH reaches 100%, anyone can graduate the token to its live ALMM pool.
             </p>
           </div>
-          {!address ? (
-            <button
-              type="button"
-              onClick={() => void connect()}
-              className="rounded-lg bg-accent-600 px-3 py-1.5 font-medium text-white hover:bg-accent-500"
-            >
-              Connect Wallet
-            </button>
-          ) : !isOnGiwaSepolia ? (
-            <button
-              type="button"
-              onClick={() => void switchToGiwa()}
-              className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-3 py-1.5 font-medium text-white hover:bg-amber-500"
-            >
-              <ShieldAlert className="h-3.5 w-3.5" />
-              Switch to GIWA Sepolia
-            </button>
-          ) : null}
-        </div>
-
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-end gap-2">
-            <label className="min-w-[240px] flex-1 space-y-1">
-              <span className="text-graphite-500">Select Token / Curve</span>
-              <select
-                value={
-                  savedCurves.some((c) => c.curveAddress.toLowerCase() === curveInput.trim().toLowerCase())
-                    ? curveInput.trim()
-                    : ''
-                }
-                onChange={(e) => {
-                  if (e.target.value) {
-                    setCurveInput(e.target.value);
-                    setSnapshot(null);
-                    setErrorMsg(null);
-                    void loadCurveStatus(e.target.value);
-                  }
-                }}
-                className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2 font-mono text-[11px] text-graphite-900"
-              >
-                {savedCurves.length === 0 ? (
-                  <option value="">{discovering ? 'Discovering live launches…' : 'No live curves found yet'}</option>
-                ) : (
-                  <option value="">Choose a live curve…</option>
-                )}
-                {savedCurves.map((c) => (
-                  <option key={c.curveAddress} value={c.curveAddress}>
-                    {c.symbol} — {shortAddress(c.curveAddress)}
-                    {c.status ? ` [${curveStatusLabel(c.status)}]` : ''}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button
-              type="button"
-              disabled={discovering}
-              onClick={() => void runDiscovery(true)}
-              className="inline-flex h-[34px] items-center gap-1 rounded-lg border border-graphite-100 bg-canvas px-3 text-[11px] font-medium text-graphite-700 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${discovering ? 'animate-spin' : ''}`} />
-              Refresh
-            </button>
-            <button
-              type="button"
-              disabled={busy || !curveInput.trim()}
-              onClick={() => void loadCurveStatus(curveInput)}
-              className="inline-flex h-[34px] items-center gap-1.5 rounded-lg border border-graphite-100 bg-canvas px-3.5 font-medium text-graphite-800 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
-            >
-              Read Curve Status
-            </button>
-            <button
-              type="button"
-              disabled={busy || !address || !isOnGiwaSepolia || !snapshot || snapshot.status !== 2}
-              onClick={() => void handleMigrate()}
-              className="h-[34px] rounded-lg bg-accent-600 px-4 font-medium text-white hover:bg-accent-500 disabled:bg-graphite-300"
-            >
-              Migrate Ready Curve
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowManualInput((prev) => !prev)}
-            className="inline-flex items-center gap-1 text-[11px] text-graphite-500 hover:text-accent-600"
-          >
-            {showManualInput ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-            Or paste another curve address
-          </button>
-
-          {showManualInput && (
-            <input
-              type="text"
-              value={curveInput}
-              onChange={(e) => {
-                setCurveInput(e.target.value);
-                setSnapshot(null);
-                setErrorMsg(null);
-              }}
-              placeholder="0x... (verified when you click Read Curve Status)"
-              className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2 font-mono text-[11px] text-graphite-900"
-            />
+          {badge && (
+            <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium ${badge.cls}`}>
+              {badge.label}
+            </span>
           )}
         </div>
 
-        {snapshot && (
-          <div className="space-y-3 rounded-lg border border-graphite-100 bg-canvas p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="font-semibold text-graphite-900">
-                Status:{' '}
-                <span
-                  className={
-                    snapshot.status === 2
-                      ? 'text-emerald-700'
-                      : snapshot.status === 3
-                        ? 'text-accent-600'
-                        : 'text-amber-700'
+        {/* Clean Filter Tabs: Ready Pools (default) vs Upcoming Curves */}
+        <div className="space-y-3">
+          <div className="inline-flex flex-wrap gap-1 rounded-lg border border-graphite-100 bg-canvas p-1">
+            <button
+              type="button"
+              onClick={() => setPoolFilterTab('ready')}
+              className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition ${
+                poolFilterTab === 'ready'
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'text-graphite-700 hover:bg-surface hover:text-graphite-900'
+              }`}
+            >
+              Ready Pools ({readyPools.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setPoolFilterTab('upcoming')}
+              className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition ${
+                poolFilterTab === 'upcoming'
+                  ? 'bg-accent-600 text-white shadow-sm'
+                  : 'text-graphite-700 hover:bg-surface hover:text-graphite-900'
+              }`}
+            >
+              Upcoming Curves ({upcomingCurves.length})
+            </button>
+          </div>
+
+          {/* Friendly empty/loading state when Ready Pools has 0 graduated pools in scan window */}
+          {poolFilterTab === 'ready' && readyPools.length === 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-graphite-100 bg-canvas p-4">
+              <div className="space-y-0.5">
+                <p className="text-xs font-medium text-graphite-900 sm:text-sm">
+                  {discovering ? 'Scanning GIWA Sepolia for graduated pools…' : 'No graduated pools found yet'}
+                </p>
+                <p className="text-xs text-graphite-500">
+                  {discovering
+                    ? 'Newly discovered Ready Pools will appear and auto-select automatically as they stream in.'
+                    : 'No curves in the current scan window have graduated to ALMM yet. Check upcoming curves or refresh to scan again.'}
+                </p>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPoolFilterTab('upcoming');
+                    if (!curveInput.trim() && upcomingCurves[0]) {
+                      userSelectedManuallyRef.current = true;
+                      setCurveInput(upcomingCurves[0].curveAddress);
+                      void loadCurveStatus(upcomingCurves[0].curveAddress);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-accent-600 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-accent-500"
+                >
+                  View Upcoming Curves
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={discovering || busy}
+                  onClick={() => void runDiscovery(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-graphite-100 bg-surface px-3.5 py-2 text-xs font-medium text-graphite-700 transition hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${discovering || busy ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-end gap-2.5">
+              <label className="min-w-[220px] flex-1 space-y-1.5">
+                <span className="text-xs font-medium text-graphite-700">
+                  {poolFilterTab === 'ready' ? 'Select Ready Pool' : 'Select Upcoming Curve'}
+                </span>
+                <select
+                  value={
+                    visiblePools.some((c) => c.curveAddress.toLowerCase() === curveInput.trim().toLowerCase())
+                      ? curveInput.trim()
+                      : ''
                   }
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val) {
+                      userSelectedManuallyRef.current = true;
+                      setCurveInput(val);
+                      void loadCurveStatus(val);
+                    }
+                  }}
+                  className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 text-xs sm:text-sm text-graphite-900 focus:border-accent-600 focus:outline-none"
                 >
-                  {curveStatusLabel(snapshot.status)} ({snapshot.status})
+                  {visiblePools.length === 0 ? (
+                    <option value="">{discovering ? 'Scanning live curves…' : 'No curves found yet'}</option>
+                  ) : (
+                    <option value="">
+                      {poolFilterTab === 'ready' ? 'Choose a graduated pool…' : 'Choose an upcoming curve…'}
+                    </option>
+                  )}
+                  {visiblePools.map((c) => (
+                    <option key={c.curveAddress} value={c.curveAddress}>
+                      {c.status === 2 ? '★ Ready to Graduate — ' : ''}
+                      {c.symbol} —{' '}
+                      {c.quoteReserve > 0n
+                        ? `${formatUnits(c.quoteReserve, 18, 4)} WETH${c.status !== 3 ? ` (${c.progressPct.toFixed(0)}%)` : ' • Pool Live'}`
+                        : c.status === 3
+                          ? 'Pool Live'
+                          : shortAddress(c.curveAddress)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <button
+                type="button"
+                disabled={discovering || busy}
+                onClick={() => {
+                  void runDiscovery(true);
+                  if (curveInput.trim()) void loadCurveStatus(curveInput);
+                }}
+                className="inline-flex h-[42px] shrink-0 items-center gap-1.5 rounded-lg border border-graphite-100 bg-canvas px-3.5 text-xs font-medium text-graphite-700 transition hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${discovering || busy ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowManualCurve((prev) => !prev)}
+            className="inline-flex items-center gap-1 text-xs text-graphite-500 hover:text-accent-600"
+          >
+            {showManualCurve ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+            Paste curve address
+          </button>
+
+          {showManualCurve && (
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="text"
+                dir="ltr"
+                value={curveInput}
+                onChange={(e) => setCurveInput(e.target.value)}
+                placeholder="0x... curve address"
+                className="min-w-[240px] flex-1 rounded-lg border border-graphite-100 bg-canvas px-3 py-2 font-mono text-xs text-graphite-900"
+              />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void loadCurveStatus(curveInput)}
+                className="rounded-lg bg-accent-600 px-4 py-2 text-xs font-medium text-white hover:bg-accent-500 disabled:opacity-50"
+              >
+                Load Token
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Clean Progress Bar + Status-Aware Action */}
+        {snapshot && (
+          <div className="space-y-4 rounded-xl border border-graphite-100 bg-canvas p-4 lg:p-5">
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
+                <span className="font-medium text-graphite-700">
+                  WETH raised:{' '}
+                  <strong dir="ltr" className="font-mono text-graphite-900">
+                    {formatUnits(snapshot.quoteReserve, 18, 4)} /{' '}
+                    {formatUnits(snapshot.migrationQuoteThreshold, 18, 4)} WETH
+                  </strong>
+                </span>
+                <span dir="ltr" className="font-mono font-semibold text-accent-600">
+                  {progressPct.toFixed(2)}%
                 </span>
               </div>
-              <span className="font-mono text-[11px] text-graphite-600">
-                Quote progress: {progressPercent.toFixed(2)}%
-              </span>
+              <div className="h-2.5 overflow-hidden rounded-full bg-graphite-100">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    snapshot.status === 2 || snapshot.status === 3 ? 'bg-emerald-500' : 'bg-accent-600'
+                  }`}
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
             </div>
 
-            <div className="h-2.5 overflow-hidden rounded-full bg-graphite-100">
-              <div className="h-full bg-accent-600 transition-all" style={{ width: `${progressPercent}%` }} />
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              {snapshot.status === 1 && (
+                <>
+                  <p className="text-xs sm:text-sm text-graphite-500">
+                    Trading on bonding curve. Once WETH reaches 100%, anyone can graduate{' '}
+                    <strong className="text-graphite-900">{snapshot.baseSymbol}</strong> to the ALMM pool.
+                  </p>
+                  <Link
+                    href={activeCurveHref}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-accent-600 px-4 py-2 text-xs sm:text-sm font-medium text-white transition hover:bg-accent-500"
+                  >
+                    Go to Swap
+                    <ArrowRight className="h-4 w-4" />
+                  </Link>
+                </>
+              )}
+
+              {snapshot.status === 2 && (
+                <>
+                  <p className="text-xs sm:text-sm text-emerald-700">
+                    Target reached! <strong className="text-emerald-800">{snapshot.baseSymbol}</strong> is ready to graduate to its live ALMM pool.
+                  </p>
+                  {!address ? (
+                    <button
+                      type="button"
+                      onClick={() => void connect()}
+                      className="rounded-lg bg-emerald-600 px-4 py-2 text-xs sm:text-sm font-medium text-white hover:bg-emerald-500"
+                    >
+                      Connect Wallet to Graduate
+                    </button>
+                  ) : !isOnGiwaSepolia ? (
+                    <button
+                      type="button"
+                      onClick={() => void switchToGiwa()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-2 text-xs sm:text-sm font-medium text-white hover:bg-amber-500"
+                    >
+                      <ShieldAlert className="h-4 w-4" />
+                      Switch to GIWA Sepolia
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleGraduate()}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs sm:text-sm font-medium text-white transition hover:bg-emerald-500 disabled:opacity-50"
+                    >
+                      <Sparkles className="h-4 w-4" />
+                      {busy ? 'Graduating...' : 'Graduate to Pool'}
+                    </button>
+                  )}
+                </>
+              )}
+
+              {snapshot.status === 3 && (
+                <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-emerald-700">
+                  <CheckCircle2 className="h-4 w-4" />
+                  Pool is live on ALMM — ready for liquidity.
+                </div>
+              )}
             </div>
 
-            <div className="grid grid-cols-1 gap-2 font-mono text-[11px] sm:grid-cols-2">
-              <div>
-                <span className="text-graphite-500">quoteReserve: </span>
-                <span className="text-graphite-900">{formatUnits(snapshot.quoteReserve, 18, 12)} WETH</span>
-              </div>
-              <div>
-                <span className="text-graphite-500">migrationQuoteThreshold: </span>
-                <span className="text-graphite-900">
-                  {formatUnits(snapshot.migrationQuoteThreshold, 18, 12)} WETH
-                </span>
-              </div>
-              <div>
-                <span className="text-graphite-500">baseReserve: </span>
-                <span className="text-graphite-900">
-                  {formatUnits(snapshot.baseReserve, snapshot.baseDecimals, 6)} {snapshot.baseSymbol}
-                </span>
-              </div>
-              <div>
-                <span className="text-graphite-500">migrationBaseThreshold: </span>
-                <span className="text-graphite-900">
-                  {formatUnits(snapshot.migrationBaseThreshold, snapshot.baseDecimals, 6)} {snapshot.baseSymbol}
-                </span>
-              </div>
-              <div>
-                <span className="text-graphite-500">baseToken: </span>
-                <a
-                  href={getExplorerAddressUrl(snapshot.baseToken)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-accent-600 hover:underline"
+            {/* Collapsed Contract Details */}
+            <div className="border-t border-graphite-100 pt-2.5">
+              <button
+                type="button"
+                onClick={() => setShowContractDetails((prev) => !prev)}
+                className="inline-flex items-center gap-1 text-xs text-graphite-500 hover:text-accent-600"
+              >
+                {showContractDetails ? (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5" />
+                )}
+                Contract details
+              </button>
+
+              {showContractDetails && (
+                <div
+                  dir="ltr"
+                  className="mt-2.5 grid grid-cols-1 gap-2 rounded-lg border border-graphite-100 bg-surface p-3 font-mono text-[11px] text-graphite-500 sm:grid-cols-2"
                 >
-                  {shortAddress(snapshot.baseToken)}
-                </a>
-              </div>
-              <div>
-                <span className="text-graphite-500">quoteToken: </span>
-                <a
-                  href={getExplorerAddressUrl(snapshot.quoteToken)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-accent-600 hover:underline"
-                >
-                  {shortAddress(snapshot.quoteToken)}
-                </a>
-              </div>
+                  <div>
+                    baseToken:{' '}
+                    <a
+                      href={getExplorerAddressUrl(snapshot.baseToken)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-accent-600 hover:underline"
+                    >
+                      {shortAddress(snapshot.baseToken)}
+                    </a>
+                  </div>
+                  <div>
+                    quoteToken:{' '}
+                    <a
+                      href={getExplorerAddressUrl(snapshot.quoteToken)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-accent-600 hover:underline"
+                    >
+                      {shortAddress(snapshot.quoteToken)}
+                    </a>
+                  </div>
+                  <div>
+                    baseReserve: {formatUnits(snapshot.baseReserve, snapshot.baseDecimals, 4)} {snapshot.baseSymbol}
+                  </div>
+                  <div>
+                    migrationBaseThreshold: {formatUnits(snapshot.migrationBaseThreshold, snapshot.baseDecimals, 4)}{' '}
+                    {snapshot.baseSymbol}
+                  </div>
+                  <div>status(): {snapshot.status}</div>
+                  <div>decimals: {snapshot.baseDecimals}</div>
+                </div>
+              )}
             </div>
           </div>
         )}
 
         {statusMsg && (
-          <div className="rounded-lg border border-accent-100 bg-accent-50 p-2.5 text-graphite-700">{statusMsg}</div>
+          <p className="rounded-lg border border-accent-100 bg-accent-50 p-3 text-xs text-graphite-700">
+            {statusMsg}
+          </p>
         )}
-        {errorMsg && <div className="rounded-lg border border-red-200 bg-red-50 p-2.5 text-red-800">{errorMsg}</div>}
+        {errorMsg && (
+          <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">{errorMsg}</p>
+        )}
         {txHash && (
           <a
             href={getExplorerTxUrl(txHash)}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center gap-1 font-medium text-accent-600 hover:underline"
+            className="inline-flex items-center gap-1 text-xs font-medium text-accent-600 hover:underline"
           >
-            View migrate tx {shortAddress(txHash)} <ExternalLink className="h-3.5 w-3.5" />
+            View transaction {shortAddress(txHash)} <ExternalLink className="h-3.5 w-3.5" />
           </a>
         )}
       </section>
 
-      {/* 2. Live ALMM PositionManager */}
-      <section className="space-y-4 rounded-xl border border-accent-100 bg-surface p-5 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* CARD 2 — Add / Remove Liquidity (Auto-wired, Zero Jargon) */}
+      <section className="space-y-5 rounded-xl border border-graphite-100 bg-surface p-5 lg:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold text-graphite-900">Live ALMM Liquidity (PositionManager)</h2>
-            <p className="text-[11px] text-graphite-500">
-              Verified contract:{' '}
-              <a
-                href={getExplorerAddressUrl(AMMORA_GIWA_ALMM_POSITION_MANAGER)}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 font-mono text-accent-600 hover:underline"
-              >
-                {shortAddress(AMMORA_GIWA_ALMM_POSITION_MANAGER)} <ExternalLink className="h-3 w-3" />
-              </a>{' '}
-              · Create, add, or remove concentrated bin liquidity on GIWA Sepolia.
+            <h2 className="text-base font-semibold text-graphite-900 lg:text-lg">
+              Add / Remove Liquidity
+            </h2>
+            <p className="mt-0.5 text-xs text-graphite-500 sm:text-sm">
+              Supply or withdraw tokens for graduated ALMM pools with automatic 1-click approvals.
             </p>
           </div>
-          <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-medium text-emerald-700">
-            Live ABI
-          </span>
-        </div>
-
-        <div className="grid grid-cols-3 rounded-lg bg-canvas p-1 font-medium">
-          {(
-            [
-              ['add', 'Add to Position'],
-              ['create', 'Create Position'],
-              ['remove', 'Remove Liquidity'],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => {
-                setAlmmTab(id);
-                setAlmmErrorMsg(null);
-                setAlmmStatusMsg(null);
-              }}
-              className={`rounded-md py-1.5 transition ${
-                almmTab === id ? 'bg-surface text-accent-600 shadow-sm' : 'text-graphite-500 hover:text-graphite-800'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        {almmTab === 'add' && (
-          <div className="space-y-3 rounded-lg border border-graphite-100 bg-canvas p-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              <label className="space-y-1">
-                <span className="text-[11px] text-graphite-500">Position NFT tokenId</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={almmTokenId}
-                  onChange={(e) => setAlmmTokenId(e.target.value)}
-                  className="w-full rounded-lg border border-graphite-100 bg-surface px-3 py-2 font-mono text-graphite-900"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[11px] text-graphite-500">Bin ID (int24, negatives ok)</span>
-                <input
-                  type="number"
-                  value={almmBinId}
-                  onChange={(e) => setAlmmBinId(e.target.value)}
-                  className="w-full rounded-lg border border-graphite-100 bg-surface px-3 py-2 font-mono text-graphite-900"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[11px] text-graphite-500">Minimum Shares (raw)</span>
-                <input
-                  type="text"
-                  value={almmMinShares}
-                  onChange={(e) => setAlmmMinShares(e.target.value)}
-                  className="w-full rounded-lg border border-graphite-100 bg-surface px-3 py-2 font-mono text-graphite-900"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[11px] text-graphite-500">
-                  Base Amount ({almmRawMode ? 'raw' : `${almmBaseDecimals} dec`})
-                </span>
-                <input
-                  type="text"
-                  value={almmBaseAmount}
-                  onChange={(e) => setAlmmBaseAmount(e.target.value)}
-                  className="w-full rounded-lg border border-graphite-100 bg-surface px-3 py-2 font-mono text-graphite-900"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[11px] text-graphite-500">
-                  Quote Amount ({almmRawMode ? 'raw' : `${almmQuoteDecimals} dec`})
-                </span>
-                <input
-                  type="text"
-                  value={almmQuoteAmount}
-                  onChange={(e) => setAlmmQuoteAmount(e.target.value)}
-                  className="w-full rounded-lg border border-graphite-100 bg-surface px-3 py-2 font-mono text-graphite-900"
-                />
-              </label>
-              <label className="flex items-center gap-2 pt-5 text-[11px] text-graphite-600">
-                <input
-                  type="checkbox"
-                  checked={almmRawMode}
-                  onChange={(e) => setAlmmRawMode(e.target.checked)}
-                />
-                Enter raw integer wei amounts
-              </label>
-            </div>
-            <button
-              type="button"
-              disabled={almmBusy || !address || !isOnGiwaSepolia}
-              onClick={() => void handleAddLiquidity()}
-              className="rounded-lg bg-accent-600 px-4 py-2 font-medium text-white hover:bg-accent-500 disabled:bg-graphite-300"
-            >
-              Add Liquidity
-            </button>
-          </div>
-        )}
-
-        {almmTab === 'create' && (
-          <div className="space-y-3 rounded-lg border border-graphite-100 bg-canvas p-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              <label className="space-y-1 sm:col-span-2 lg:col-span-3">
-                <span className="text-[11px] text-graphite-500">ALMM Pool Address</span>
-                <input
-                  type="text"
-                  value={almmPoolAddr}
-                  onChange={(e) => setAlmmPoolAddr(e.target.value)}
-                  placeholder="0x... (migrated ALMM pool contract)"
-                  className="w-full rounded-lg border border-graphite-100 bg-surface px-3 py-2 font-mono text-[11px] text-graphite-900"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[11px] text-graphite-500">Bin ID (int24, negatives ok)</span>
-                <input
-                  type="number"
-                  value={almmBinId}
-                  onChange={(e) => setAlmmBinId(e.target.value)}
-                  className="w-full rounded-lg border border-graphite-100 bg-surface px-3 py-2 font-mono text-graphite-900"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[11px] text-graphite-500">
-                  Base Amount ({almmRawMode ? 'raw' : `${almmBaseDecimals} dec`})
-                </span>
-                <input
-                  type="text"
-                  value={almmBaseAmount}
-                  onChange={(e) => setAlmmBaseAmount(e.target.value)}
-                  className="w-full rounded-lg border border-graphite-100 bg-surface px-3 py-2 font-mono text-graphite-900"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[11px] text-graphite-500">
-                  Quote Amount ({almmRawMode ? 'raw' : `${almmQuoteDecimals} dec`})
-                </span>
-                <input
-                  type="text"
-                  value={almmQuoteAmount}
-                  onChange={(e) => setAlmmQuoteAmount(e.target.value)}
-                  className="w-full rounded-lg border border-graphite-100 bg-surface px-3 py-2 font-mono text-graphite-900"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[11px] text-graphite-500">Minimum Shares (raw)</span>
-                <input
-                  type="text"
-                  value={almmMinShares}
-                  onChange={(e) => setAlmmMinShares(e.target.value)}
-                  className="w-full rounded-lg border border-graphite-100 bg-surface px-3 py-2 font-mono text-graphite-900"
-                />
-              </label>
-              <label className="flex items-center gap-2 pt-5 text-[11px] text-graphite-600">
-                <input
-                  type="checkbox"
-                  checked={almmRawMode}
-                  onChange={(e) => setAlmmRawMode(e.target.checked)}
-                />
-                Enter raw integer wei amounts
-              </label>
-            </div>
-            <button
-              type="button"
-              disabled={almmBusy || !address || !isOnGiwaSepolia}
-              onClick={() => void handleCreatePosition()}
-              className="rounded-lg bg-accent-600 px-4 py-2 font-medium text-white hover:bg-accent-500 disabled:bg-graphite-300"
-            >
-              Create Position
-            </button>
-          </div>
-        )}
-
-        {almmTab === 'remove' && (
-          <div className="space-y-3 rounded-lg border border-graphite-100 bg-canvas p-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="space-y-1">
-                <span className="text-[11px] text-graphite-500">Position NFT tokenId</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={almmTokenId}
-                  onChange={(e) => setAlmmTokenId(e.target.value)}
-                  className="w-full rounded-lg border border-graphite-100 bg-surface px-3 py-2 font-mono text-graphite-900"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[11px] text-graphite-500">Max Bins (default 16)</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={65535}
-                  value={almmMaxBins}
-                  onChange={(e) => setAlmmMaxBins(e.target.value)}
-                  className="w-full rounded-lg border border-graphite-100 bg-surface px-3 py-2 font-mono text-graphite-900"
-                />
-              </label>
-            </div>
-            <button
-              type="button"
-              disabled={almmBusy || !address || !isOnGiwaSepolia}
-              onClick={() => void handleRemoveLiquidity()}
-              className="rounded-lg bg-accent-600 px-4 py-2 font-medium text-white hover:bg-accent-500 disabled:bg-graphite-300"
-            >
-              Remove Liquidity
-            </button>
-          </div>
-        )}
-
-        {/* Quick Approve Helper */}
-        <div className="space-y-2 rounded-lg border border-graphite-100 bg-canvas p-3.5">
-          <div className="flex items-start gap-2 text-[11px] text-graphite-600">
-            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-graphite-500" />
-            <span>
-              Make sure both pool tokens are approved to{' '}
-              <code className="font-mono">{shortAddress(AMMORA_GIWA_ALMM_POSITION_MANAGER)}</code> before depositing.
+          {isGraduated && (
+            <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700">
+              Pool Live
             </span>
-          </div>
-          <div className="flex flex-wrap items-end gap-2">
-            <label className="min-w-[200px] flex-1 space-y-1">
-              <span className="text-[10px] text-graphite-500">Token Address</span>
-              <input
-                type="text"
-                value={approveTokenAddr}
-                onChange={(e) => setApproveTokenAddr(e.target.value)}
-                placeholder="0x..."
-                className="w-full rounded-lg border border-graphite-100 bg-surface px-2.5 py-1.5 font-mono text-[11px] text-graphite-900"
-              />
-            </label>
-            <label className="w-28 space-y-1">
-              <span className="text-[10px] text-graphite-500">Amount</span>
-              <input
-                type="text"
-                value={approveAmountRaw}
-                onChange={(e) => setApproveAmountRaw(e.target.value)}
-                className="w-full rounded-lg border border-graphite-100 bg-surface px-2.5 py-1.5 font-mono text-[11px] text-graphite-900"
-              />
-            </label>
-            <label className="w-20 space-y-1">
-              <span className="text-[10px] text-graphite-500">Decimals</span>
-              <input
-                type="number"
-                min={0}
-                max={18}
-                value={approveDecimals}
-                onChange={(e) => setApproveDecimals(e.target.value)}
-                className="w-full rounded-lg border border-graphite-100 bg-surface px-2.5 py-1.5 font-mono text-[11px] text-graphite-900"
-              />
-            </label>
-            <button
-              type="button"
-              disabled={almmBusy || !address || !isOnGiwaSepolia}
-              onClick={() => void handleApproveToken()}
-              className="h-[30px] shrink-0 rounded-lg bg-amber-600 px-3 font-medium text-white hover:bg-amber-500 disabled:opacity-50"
-            >
-              Approve Token
-            </button>
-          </div>
-          {snapshot && (
-            <div className="flex flex-wrap gap-2 text-[10px]">
-              <button
-                type="button"
-                onClick={() => {
-                  setApproveTokenAddr(snapshot.baseToken);
-                  setApproveDecimals(String(snapshot.baseDecimals));
-                }}
-                className="text-accent-600 hover:underline"
-              >
-                Use {snapshot.baseSymbol} ({snapshot.baseDecimals} dec)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setApproveTokenAddr(GIWA_WETH_ADDRESS);
-                  setApproveDecimals('18');
-                }}
-                className="text-accent-600 hover:underline"
-              >
-                Use WETH (18 dec)
-              </button>
-            </div>
           )}
         </div>
 
-        {almmStatusMsg && (
-          <div className="rounded-lg border border-accent-100 bg-accent-50 p-2.5 text-graphite-700">
-            {almmStatusMsg}
+        {/* If still on bonding curve, guide user calmly instead of dumping raw ABI form */}
+        {!showLiquidityForm ? (
+          <div className="space-y-4 rounded-xl border border-graphite-100 bg-canvas p-5 text-center sm:p-6">
+            <p className="text-sm font-medium text-graphite-900">
+              Pools open after graduation. You can buy/sell this token on Swap right now.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <Link
+                href={activeCurveHref}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-accent-600 px-4 py-2 text-xs sm:text-sm font-medium text-white transition hover:bg-accent-500"
+              >
+                Go to Swap
+                <ArrowRight className="h-4 w-4" />
+              </Link>
+              <button
+                type="button"
+                onClick={() => setShowOverridePanel(true)}
+                className="rounded-lg border border-graphite-100 bg-surface px-3.5 py-2 text-xs font-medium text-graphite-500 transition hover:border-accent-600 hover:text-accent-600"
+              >
+                Use Advanced ALMM Panel anyway
+              </button>
+            </div>
           </div>
-        )}
-        {almmErrorMsg && (
-          <div className="rounded-lg border border-red-200 bg-red-50 p-2.5 text-red-800">{almmErrorMsg}</div>
-        )}
-        {almmTxHash && (
-          <a
-            href={getExplorerTxUrl(almmTxHash)}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 font-medium text-accent-600 hover:underline"
-          >
-            View ALMM tx {shortAddress(almmTxHash)} <ExternalLink className="h-3.5 w-3.5" />
-          </a>
+        ) : (
+          <div className="space-y-5">
+            {!isGraduated && showOverridePanel && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
+                <span>
+                  Viewing manual ALMM controls for an already-graduated pool ({snapshot?.baseSymbol || 'selected token'} is still on its bonding curve).
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowOverridePanel(false)}
+                  className="font-medium underline"
+                >
+                  Hide
+                </button>
+              </div>
+            )}
+
+            {/* Two clean tabs: Add Liquidity | Remove Liquidity */}
+            <div className="grid grid-cols-2 rounded-xl bg-canvas p-1 text-xs sm:text-sm font-medium">
+              <button
+                type="button"
+                onClick={() => {
+                  setLiqTab('add');
+                  setLiqErrorMsg(null);
+                  setLiqStatusMsg(null);
+                }}
+                className={`rounded-lg py-2.5 transition ${
+                  liqTab === 'add' ? 'bg-surface text-accent-600 shadow-sm' : 'text-graphite-500 hover:text-graphite-900'
+                }`}
+              >
+                Add Liquidity
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLiqTab('remove');
+                  setLiqErrorMsg(null);
+                  setLiqStatusMsg(null);
+                }}
+                className={`rounded-lg py-2.5 transition ${
+                  liqTab === 'remove' ? 'bg-surface text-accent-600 shadow-sm' : 'text-graphite-500 hover:text-graphite-900'
+                }`}
+              >
+                Remove Liquidity
+              </button>
+            </div>
+
+            {!address ? (
+              <button
+                type="button"
+                onClick={() => void connect()}
+                className="w-full rounded-lg bg-accent-600 px-4 py-3 text-sm font-medium text-white hover:bg-accent-500"
+              >
+                Connect Wallet to Manage Liquidity
+              </button>
+            ) : !isOnGiwaSepolia ? (
+              <button
+                type="button"
+                onClick={() => void switchToGiwa()}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-amber-600 px-4 py-3 text-sm font-medium text-white hover:bg-amber-500"
+              >
+                <ShieldAlert className="h-4 w-4" />
+                Switch to GIWA Sepolia (91342)
+              </button>
+            ) : null}
+
+            {liqTab === 'add' ? (
+              <div className="space-y-4">
+                {/* Friendly Create vs Existing choice */}
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setAddMode('create')}
+                    className={`rounded-lg border px-3 py-1.5 font-medium transition ${
+                      addMode === 'create'
+                        ? 'border-accent-600 bg-accent-50 text-accent-600'
+                        : 'border-graphite-100 bg-canvas text-graphite-700 hover:border-accent-600'
+                    }`}
+                  >
+                    Create New Position
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAddMode('existing')}
+                    className={`rounded-lg border px-3 py-1.5 font-medium transition ${
+                      addMode === 'existing'
+                        ? 'border-accent-600 bg-accent-50 text-accent-600'
+                        : 'border-graphite-100 bg-canvas text-graphite-700 hover:border-accent-600'
+                    }`}
+                  >
+                    Add to Existing Position
+                  </button>
+                </div>
+
+                {addMode === 'create' ? (
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-medium text-graphite-700">Graduated Pool Address</span>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={poolAddress}
+                      onChange={(e) => setPoolAddress(e.target.value)}
+                      placeholder="0x... ALMM pool address"
+                      className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 font-mono text-xs sm:text-sm text-graphite-900"
+                    />
+                  </label>
+                ) : (
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-medium text-graphite-700">Position ID</span>
+                    <input
+                      type="number"
+                      min="1"
+                      value={positionId}
+                      onChange={(e) => setPositionId(e.target.value)}
+                      placeholder="e.g. 1"
+                      className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 font-mono text-xs sm:text-sm text-graphite-900 sm:max-w-xs"
+                    />
+                  </label>
+                )}
+
+                {/* Auto-wired Pair Inputs with Balances & Exact BigInt Presets */}
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <div className="space-y-2 rounded-xl border border-graphite-100 bg-canvas p-4">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-graphite-900">
+                        Token Amount ({snapshot?.baseSymbol || 'TOKEN'})
+                      </span>
+                      <span dir="ltr" className="font-mono text-[11px] text-graphite-500">
+                        Balance:{' '}
+                        {baseBalanceRaw !== null && snapshot
+                          ? formatUnits(baseBalanceRaw, snapshot.baseDecimals, 4)
+                          : '—'}
+                      </span>
+                    </div>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={baseAmountInput}
+                      onChange={(e) => setBaseAmountInput(e.target.value)}
+                      placeholder="0.0"
+                      className="w-full rounded-lg border border-graphite-100 bg-surface px-3 py-2.5 font-mono text-sm text-graphite-900"
+                    />
+                    <div className="flex items-center gap-1.5">
+                      {([25, 50, 100] as const).map((pct) => (
+                        <button
+                          key={pct}
+                          type="button"
+                          onClick={() => applyPairPreset('base', pct)}
+                          className="rounded border border-graphite-100 bg-surface px-2 py-0.5 text-[11px] font-medium text-graphite-700 hover:border-accent-600 hover:text-accent-600"
+                        >
+                          {pct === 100 ? 'Max' : `${pct}%`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 rounded-xl border border-graphite-100 bg-canvas p-4">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-graphite-900">WETH Amount</span>
+                      <span dir="ltr" className="font-mono text-[11px] text-graphite-500">
+                        Balance: {wethBalanceRaw !== null ? formatUnits(wethBalanceRaw, 18, 5) : '—'}
+                      </span>
+                    </div>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={wethAmountInput}
+                      onChange={(e) => setWethAmountInput(e.target.value)}
+                      placeholder="0.0"
+                      className="w-full rounded-lg border border-graphite-100 bg-surface px-3 py-2.5 font-mono text-sm text-graphite-900"
+                    />
+                    <div className="flex items-center gap-1.5">
+                      {([25, 50, 100] as const).map((pct) => (
+                        <button
+                          key={pct}
+                          type="button"
+                          onClick={() => applyPairPreset('weth', pct)}
+                          className="rounded border border-graphite-100 bg-surface px-2 py-0.5 text-[11px] font-medium text-graphite-700 hover:border-accent-600 hover:text-accent-600"
+                        >
+                          {pct === 100 ? 'Max' : `${pct}%`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Live Allowance Summary (compact, non-cluttered) */}
+                {address && snapshot && (baseAllowanceRaw !== null || wethAllowanceRaw !== null) && (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <span
+                      className={`rounded-md border px-2.5 py-1 font-mono ${
+                        baseNeedsApproval
+                          ? 'border-amber-200 bg-amber-50 text-amber-900'
+                          : 'border-emerald-200 bg-emerald-50/70 text-emerald-800'
+                      }`}
+                    >
+                      {snapshot.baseSymbol}:{' '}
+                      {baseAllowanceRaw === null
+                        ? '—'
+                        : baseAllowanceRaw >= UNLIMITED_ALLOWANCE_THRESHOLD
+                          ? 'Unlimited'
+                          : formatUnits(baseAllowanceRaw, snapshot.baseDecimals, 2)}
+                    </span>
+                    <span
+                      className={`rounded-md border px-2.5 py-1 font-mono ${
+                        wethNeedsApproval
+                          ? 'border-amber-200 bg-amber-50 text-amber-900'
+                          : 'border-emerald-200 bg-emerald-50/70 text-emerald-800'
+                      }`}
+                    >
+                      WETH:{' '}
+                      {wethAllowanceRaw === null
+                        ? '—'
+                        : wethAllowanceRaw >= UNLIMITED_ALLOWANCE_THRESHOLD
+                          ? 'Unlimited'
+                          : formatUnits(wethAllowanceRaw, 18, 4)}
+                    </span>
+                  </div>
+                )}
+
+                {/* ONE Seamless Rabby-Style Primary Action Button */}
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    disabled={liqBusy || !address || !isOnGiwaSepolia || !snapshot}
+                    onClick={() => void handleAddLiquidity()}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-accent-600 px-4 py-3 text-sm font-medium text-white transition hover:bg-accent-500 disabled:cursor-not-allowed disabled:bg-graphite-300"
+                  >
+                    {liqBusy && <RefreshCw className="h-4 w-4 animate-spin" />}
+                    {liqStepLabel
+                      ? liqStepLabel
+                      : approvalsNeededCount > 0
+                        ? 'Approve & Add Liquidity'
+                        : 'Add Liquidity'}
+                  </button>
+                  {approvalsNeededCount > 0 && !liqBusy && (
+                    <p className="text-center text-[11px] text-graphite-500">
+                      Automatic flow: {approvalsNeededCount} approval
+                      {approvalsNeededCount > 1 ? 's' : ''} → Deposit
+                    </p>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-medium text-graphite-700">Position ID</span>
+                  <input
+                    type="number"
+                    min="1"
+                    value={positionId}
+                    onChange={(e) => setPositionId(e.target.value)}
+                    placeholder="e.g. 1"
+                    className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 font-mono text-sm text-graphite-900 sm:max-w-xs"
+                  />
+                </label>
+
+                <div className="space-y-2">
+                  <span className="text-xs font-medium text-graphite-700">Percent to remove</span>
+                  <div className="flex flex-wrap gap-2">
+                    {([25, 50, 100] as const).map((pct) => (
+                      <button
+                        key={pct}
+                        type="button"
+                        onClick={() => setRemovePct(pct)}
+                        className={`rounded-lg border px-4 py-2 text-xs sm:text-sm font-medium transition ${
+                          removePct === pct
+                            ? 'border-accent-600 bg-accent-50 text-accent-600'
+                            : 'border-graphite-100 bg-canvas text-graphite-700 hover:border-accent-600'
+                        }`}
+                      >
+                        {pct}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={liqBusy || !address || !isOnGiwaSepolia}
+                  onClick={() => void handleRemoveLiquidity()}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-accent-600 px-4 py-3 text-sm font-medium text-white transition hover:bg-accent-500 disabled:cursor-not-allowed disabled:bg-graphite-300"
+                >
+                  {liqBusy && <RefreshCw className="h-4 w-4 animate-spin" />}
+                  {liqStepLabel || `Remove ${removePct}% Liquidity`}
+                </button>
+              </div>
+            )}
+
+            {/* Single Cleanly Collapsed Advanced Settings Accordion */}
+            <div className="border-t border-graphite-100 pt-3">
+              <button
+                type="button"
+                onClick={() => setShowAdvanced((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-graphite-500 hover:text-accent-600"
+              >
+                {showAdvanced ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                Advanced Settings
+              </button>
+
+              {showAdvanced && (
+                <div className="mt-3 space-y-4 rounded-xl border border-graphite-100 bg-canvas p-4 text-xs">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-graphite-500">Bin ID (int24)</span>
+                      <input
+                        type="number"
+                        value={binIdInput}
+                        onChange={(e) => setBinIdInput(e.target.value)}
+                        className="w-full rounded-lg border border-graphite-100 bg-surface px-2.5 py-2 font-mono text-graphite-900"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-graphite-500">Minimum Shares (raw)</span>
+                      <input
+                        type="text"
+                        value={minSharesInput}
+                        onChange={(e) => setMinSharesInput(e.target.value)}
+                        className="w-full rounded-lg border border-graphite-100 bg-surface px-2.5 py-2 font-mono text-graphite-900"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-graphite-500">Max Bins (Remove override)</span>
+                      <input
+                        type="number"
+                        value={maxBinsOverride}
+                        onChange={(e) => setMaxBinsOverride(e.target.value)}
+                        placeholder="auto"
+                        className="w-full rounded-lg border border-graphite-100 bg-surface px-2.5 py-2 font-mono text-graphite-900"
+                      />
+                    </label>
+                  </div>
+
+                  <label className="inline-flex items-center gap-2 text-[11px] text-graphite-700">
+                    <input
+                      type="checkbox"
+                      checked={rawWeiMode}
+                      onChange={(e) => setRawWeiMode(e.target.checked)}
+                    />
+                    Enter raw integer wei amounts
+                  </label>
+
+                  <div className="space-y-2 border-t border-graphite-100 pt-3">
+                    <div className="text-[11px] font-medium text-graphite-700">
+                      Manual Token Approval (
+                      <a
+                        href={getExplorerAddressUrl(AMMORA_GIWA_ALMM_POSITION_MANAGER)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="font-mono text-accent-600 hover:underline"
+                      >
+                        {shortAddress(AMMORA_GIWA_ALMM_POSITION_MANAGER)}
+                      </a>
+                      )
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_110px_80px_auto]">
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={manualApproveToken}
+                        onChange={(e) => setManualApproveToken(e.target.value)}
+                        placeholder="0x... token address"
+                        className="rounded-lg border border-graphite-100 bg-surface px-2.5 py-2 font-mono text-graphite-900"
+                      />
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={manualApproveAmount}
+                        onChange={(e) => setManualApproveAmount(e.target.value)}
+                        placeholder="Amount"
+                        className="rounded-lg border border-graphite-100 bg-surface px-2.5 py-2 font-mono text-graphite-900"
+                      />
+                      <input
+                        type="number"
+                        value={manualApproveDecimals}
+                        onChange={(e) => setManualApproveDecimals(e.target.value)}
+                        placeholder="Dec"
+                        className="rounded-lg border border-graphite-100 bg-surface px-2.5 py-2 font-mono text-graphite-900"
+                      />
+                      <button
+                        type="button"
+                        disabled={liqBusy || !address || !isOnGiwaSepolia}
+                        onClick={() => void handleManualApprove()}
+                        className="rounded-lg bg-amber-600 px-3 py-2 font-medium text-white hover:bg-amber-500 disabled:opacity-50"
+                      >
+                        Approve
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {liqStatusMsg && (
+              <p className="rounded-lg border border-accent-100 bg-accent-50 p-3 text-xs text-graphite-700">
+                {liqStatusMsg}
+              </p>
+            )}
+            {liqErrorMsg && (
+              <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">{liqErrorMsg}</p>
+            )}
+            {liqTxHash && (
+              <a
+                href={getExplorerTxUrl(liqTxHash)}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-xs font-medium text-accent-600 hover:underline"
+              >
+                View transaction {shortAddress(liqTxHash)} <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            )}
+          </div>
         )}
       </section>
     </div>
@@ -1007,8 +1733,10 @@ export default function LiquidityPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-graphite-900">{t.liquidity.title}</h1>
-        <p className="mt-1 text-sm text-graphite-500">{t.liquidity.subtitle}</p>
+        <h1 className="text-2xl font-semibold tracking-tight text-graphite-900 lg:text-3xl">
+          {t.liquidity.title}
+        </h1>
+        <p className="mt-1 text-sm text-graphite-500 lg:text-base">{t.liquidity.subtitle}</p>
       </div>
 
       <Suspense
