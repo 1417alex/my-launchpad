@@ -12,7 +12,7 @@ import {
   Share2,
   Trophy,
 } from 'lucide-react';
-import { MiniSparkline, TokenAvatar, getTokenGradient } from '@/components/TokenVisuals';
+import { MiniSparkline, TokenAvatar } from '@/components/TokenVisuals';
 import { BRAND_CONFIG } from '@/config/brand';
 import { formatUnits } from '@/lib/ammora-onchain-encoder';
 import {
@@ -136,9 +136,9 @@ export function LiveLaunchesStrip() {
   }, [launches]);
 
   const statusBadge = (status: number) => {
-    if (status === 2) return { label: t.status.ready, cls: 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/30' };
-    if (status === 3) return { label: t.status.migrated, cls: 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/40' };
-    return { label: t.status.active, cls: 'bg-violet-500/25 text-violet-100 border border-violet-400/30' };
+    if (status === 2) return { label: t.status.ready, cls: 'status-pill-ready' };
+    if (status === 3) return { label: t.status.migrated, cls: 'status-pill-migrated' };
+    return { label: t.status.active, cls: 'status-pill-active' };
   };
 
   const gridColsCls =
@@ -344,18 +344,17 @@ export function LiveLaunchesStrip() {
                 return (
                   <article
                     key={item.curveAddress}
-                    className={`group relative flex flex-col justify-between overflow-hidden rounded-xl border bg-gradient-to-br p-4 text-xs transition duration-200 hover:-translate-y-0.5 hover:shadow-lg ${getTokenGradient(
-                      item.curveAddress,
-                      item.status,
-                    )} ${
+                    className={`token-card group relative flex flex-col justify-between overflow-hidden rounded-xl border p-4 text-xs transition duration-200 hover:-translate-y-0.5 ${
                       isGraduated
-                        ? 'border-emerald-500/40 hover:border-emerald-400/80 hover:shadow-emerald-500/10'
-                        : 'border-violet-500/30 hover:border-violet-400/75 hover:shadow-violet-500/15'
+                        ? 'token-card-migrated'
+                        : item.status === 2
+                          ? 'token-card-ready'
+                          : 'token-card-active'
                     }`}
                   >
-                    {/* Subtle vignette overlay for crisp contrast */}
+                    {/* Subtle dark-mode vignette overlay (hidden in light mode) */}
                     <div
-                      className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-black/25 to-transparent"
+                      className="token-card-vignette pointer-events-none absolute inset-0"
                       aria-hidden="true"
                     />
 
@@ -370,10 +369,10 @@ export function LiveLaunchesStrip() {
                               size="md"
                             />
                             <div className="min-w-0">
-                              <div className="truncate text-sm font-bold text-white group-hover:text-violet-200">
+                              <div className="token-card-title truncate text-sm font-bold transition-colors">
                                 <span dir="ltr">${item.symbol}</span>
                               </div>
-                              <div className="truncate text-[11px] text-white/65">
+                              <div className="token-card-sub truncate text-[11px]">
                                 {item.name && item.name !== item.symbol
                                   ? item.name
                                   : item.blockNumber > 0
@@ -391,8 +390,8 @@ export function LiveLaunchesStrip() {
                         {/* Sparkline + Key Stats */}
                         <div className="flex items-end justify-between gap-3 pt-1">
                           <div>
-                            <div className="text-[10px] text-white/55">Reserve</div>
-                            <div dir="ltr" className="font-mono text-sm font-bold text-white">
+                            <div className="token-card-muted text-[10px]">Reserve</div>
+                            <div dir="ltr" className="token-card-value font-mono text-sm font-bold">
                               {formatUnits(reserve, 18, 4)} WETH
                             </div>
                           </div>
@@ -404,16 +403,16 @@ export function LiveLaunchesStrip() {
                         </div>
 
                         <div className="space-y-1">
-                          <div className="flex justify-between font-mono text-[10px] text-white/70">
+                          <div className="token-card-sub flex justify-between font-mono text-[10px]">
                             <span>{item.blockNumber > 0 ? `#${item.blockNumber}` : shortAddress(item.curveAddress)}</span>
-                            <span dir="ltr" className="font-semibold text-white">
+                            <span dir="ltr" className="token-card-value font-semibold">
                               {pct.toFixed(1)}%
                             </span>
                           </div>
-                          <div className="h-1.5 overflow-hidden rounded-full bg-white/15">
+                          <div className="token-card-track h-1.5 overflow-hidden rounded-full">
                             <div
                               className={`h-full rounded-full transition-all ${
-                                isGraduated ? 'bg-emerald-400' : 'bg-violet-400'
+                                isGraduated ? 'bg-emerald-500' : 'bg-violet-500'
                               }`}
                               style={{ width: `${pct}%` }}
                             />
@@ -430,7 +429,7 @@ export function LiveLaunchesStrip() {
                         </Link>
                         <Link
                           href={`/swap?curve=${item.curveAddress}`}
-                          className="rounded-lg border border-white/20 bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white backdrop-blur transition hover:bg-white/20"
+                          className="token-card-btn-secondary rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition"
                         >
                           Swap
                         </Link>
@@ -439,7 +438,7 @@ export function LiveLaunchesStrip() {
                           target="_blank"
                           rel="noreferrer"
                           title={t.discover.shareOnX}
-                          className="inline-flex items-center justify-center rounded-lg border border-white/20 bg-white/10 p-1.5 text-white backdrop-blur transition hover:bg-white/20"
+                          className="token-card-btn-secondary inline-flex items-center justify-center rounded-lg p-1.5 transition"
                         >
                           <Share2 className="h-3.5 w-3.5" />
                         </a>
@@ -493,8 +492,10 @@ export function LiveLaunchesStrip() {
                           <span
                             className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
                               isGraduated
-                                ? 'bg-emerald-50 text-emerald-700'
-                                : 'bg-accent-50 text-accent-600'
+                                ? 'status-pill-migrated'
+                                : item.status === 2
+                                  ? 'status-pill-ready'
+                                  : 'status-pill-active'
                             }`}
                           >
                             {isGraduated ? t.status.migrated : item.status === 2 ? t.status.ready : t.status.active}
@@ -574,10 +575,12 @@ export function LiveLaunchesStrip() {
                         </span>
                       </div>
                       <span
-                        className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-medium ${
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
                           isGraduated
-                            ? 'bg-emerald-50 text-emerald-700'
-                            : 'bg-accent-50 text-accent-600'
+                            ? 'status-pill-migrated'
+                            : item.status === 2
+                              ? 'status-pill-ready'
+                              : 'status-pill-active'
                         }`}
                       >
                         {isGraduated ? t.status.migrated : item.status === 2 ? t.status.ready : t.status.active}

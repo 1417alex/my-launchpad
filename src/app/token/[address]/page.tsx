@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { CurveSwapPanel } from '@/components/CurveSwapPanel';
 import { TokenPriceChart } from '@/components/TokenPriceChart';
-import { TokenAvatar, getTokenGradient } from '@/components/TokenVisuals';
+import { TokenAvatar } from '@/components/TokenVisuals';
 import { REFRESH_BALANCES_EVENT } from '@/components/WalletProvider';
 import { BRAND_CONFIG } from '@/config/brand';
 import { getExplorerAddressUrl, getExplorerTxUrl } from '@/config/chain';
@@ -398,35 +398,39 @@ export default function TokenDetailPage() {
         <>
           {/* Top Token Header Bar (renders instantly on frame 0!) */}
           <section
-            className={`relative overflow-hidden rounded-xl border p-5 ${
-              isGraduated ? 'border-emerald-500/40' : 'border-accent-600/35'
-            } bg-gradient-to-r ${getTokenGradient(meta.curveAddress, meta.status)}`}
+            className={`token-card relative overflow-hidden rounded-xl border p-5 ${
+              isGraduated
+                ? 'token-card-migrated'
+                : meta.status === 2
+                  ? 'token-card-ready'
+                  : 'token-card-active'
+            }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="flex min-w-0 items-center gap-3.5">
                 <TokenAvatar symbol={meta.symbol} seed={meta.curveAddress} status={meta.status} size="lg" />
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h1 dir="ltr" className="truncate text-xl font-bold text-white sm:text-2xl">
+                    <h1 dir="ltr" className="token-card-title truncate text-xl font-bold sm:text-2xl">
                       ${meta.symbol}
                     </h1>
                     {meta.name && meta.name !== meta.symbol && (
-                      <span className="truncate text-sm text-white/70">{meta.name}</span>
+                      <span className="token-card-sub truncate text-sm">{meta.name}</span>
                     )}
                     <span
                       className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
                         isGraduated
-                          ? 'border border-emerald-400/30 bg-emerald-500/20 text-emerald-200'
+                          ? 'status-pill-migrated'
                           : meta.status === 2
-                            ? 'border border-emerald-300/30 bg-emerald-400/20 text-emerald-200'
-                            : 'border border-violet-400/30 bg-violet-500/25 text-violet-100'
+                            ? 'status-pill-ready'
+                            : 'status-pill-active'
                       }`}
                     >
                       {curveStatusLabel(meta.status)}
                     </span>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-3 text-xs text-white/75">
+                  <div className="token-card-sub flex flex-wrap items-center gap-3 text-xs">
                     <button
                       type="button"
                       onClick={() => {
@@ -434,7 +438,7 @@ export default function TokenDetailPage() {
                         setCopied(true);
                         setTimeout(() => setCopied(false), 1500);
                       }}
-                      className="inline-flex items-center gap-1 font-mono hover:text-white"
+                      className="inline-flex items-center gap-1 font-mono hover:text-accent-600"
                       title="Copy token contract address"
                     >
                       <span>CA: {shortAddress(meta.baseToken)}</span>
@@ -444,7 +448,7 @@ export default function TokenDetailPage() {
                       href={getExplorerAddressUrl(meta.baseToken)}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1 hover:text-white"
+                      className="inline-flex items-center gap-1 hover:text-accent-600"
                     >
                       Explorer <ExternalLink className="h-3 w-3" />
                     </a>
@@ -452,7 +456,7 @@ export default function TokenDetailPage() {
                       href={shareHref}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1 hover:text-white"
+                      className="inline-flex items-center gap-1 hover:text-accent-600"
                     >
                       Share on X <Share2 className="h-3 w-3" />
                     </a>
@@ -460,22 +464,22 @@ export default function TokenDetailPage() {
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-5 text-white">
+              <div className="token-card-value flex flex-wrap items-center gap-5">
                 <div>
-                  <div className="text-[11px] text-white/60">Reserve</div>
+                  <div className="token-card-muted text-[11px]">Reserve</div>
                   <div dir="ltr" className="font-mono text-lg font-bold">
                     {formatUnits(meta.quoteReserve, 18, 4)} WETH
                   </div>
                 </div>
                 <div>
-                  <div className="text-[11px] text-white/60">Progress</div>
-                  <div dir="ltr" className="font-mono text-lg font-bold text-emerald-300">
+                  <div className="token-card-muted text-[11px]">Progress</div>
+                  <div dir="ltr" className="token-card-accent-pct font-mono text-lg font-bold">
                     {progressPct.toFixed(1)}%
                   </div>
                 </div>
                 <Link
                   href={`/liquidity?curve=${meta.curveAddress}`}
-                  className="rounded-lg border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-medium text-white backdrop-blur transition hover:bg-white/20"
+                  className="token-card-btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium transition"
                 >
                   Liquidity
                 </Link>

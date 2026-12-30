@@ -6,7 +6,7 @@ import { useSearchParams } from 'next/navigation';
 import { ArrowRight, ExternalLink, Share2, TrendingUp } from 'lucide-react';
 import { BRAND_CONFIG } from '@/config/brand';
 import { CurveSwapPanel } from '@/components/CurveSwapPanel';
-import { MiniSparkline, TokenAvatar, getTokenGradient } from '@/components/TokenVisuals';
+import { MiniSparkline, TokenAvatar } from '@/components/TokenVisuals';
 import { curveStatusLabel, formatUnits } from '@/lib/ammora-onchain-encoder';
 import {
   discoverGiwaLaunches,
@@ -101,9 +101,13 @@ function SwapContent() {
         {/* Selected Token Snapshot Card */}
         {activeLaunch && (
           <section
-            className={`relative overflow-hidden rounded-xl border p-5 ${
-              activeGraduated ? 'border-emerald-500/40' : 'border-violet-500/35'
-            } bg-gradient-to-br ${getTokenGradient(activeLaunch.curveAddress, activeLaunch.status)}`}
+            className={`token-card relative overflow-hidden rounded-xl border p-5 ${
+              activeGraduated
+                ? 'token-card-migrated'
+                : activeLaunch.status === 2
+                  ? 'token-card-ready'
+                  : 'token-card-active'
+            }`}
           >
             <div className="space-y-4">
               <div className="flex items-start justify-between gap-3">
@@ -115,10 +119,10 @@ function SwapContent() {
                     size="md"
                   />
                   <div className="min-w-0">
-                    <div dir="ltr" className="truncate text-base font-bold text-white">
+                    <div dir="ltr" className="token-card-title truncate text-base font-bold">
                       ${activeLaunch.symbol}
                     </div>
-                    <div className="truncate text-xs text-white/65">
+                    <div className="token-card-sub truncate text-xs">
                       {activeLaunch.name || shortAddress(activeLaunch.curveAddress)}
                     </div>
                   </div>
@@ -126,8 +130,10 @@ function SwapContent() {
                 <span
                   className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-medium ${
                     activeGraduated
-                      ? 'border border-emerald-400/30 bg-emerald-500/20 text-emerald-200'
-                      : 'border border-violet-400/30 bg-violet-500/25 text-violet-100'
+                      ? 'status-pill-migrated'
+                      : activeLaunch.status === 2
+                        ? 'status-pill-ready'
+                        : 'status-pill-active'
                   }`}
                 >
                   {curveStatusLabel(activeLaunch.status)}
@@ -136,8 +142,8 @@ function SwapContent() {
 
               <div className="flex items-end justify-between gap-3">
                 <div>
-                  <div className="text-[11px] text-white/60">Reserve / Target</div>
-                  <div dir="ltr" className="font-mono text-sm font-bold text-white">
+                  <div className="token-card-muted text-[11px]">Reserve / Target</div>
+                  <div dir="ltr" className="token-card-value font-mono text-sm font-bold">
                     {formatUnits(activeReserve, 18, 4)} / {formatUnits(activeThreshold, 18, 4)} WETH
                   </div>
                 </div>
@@ -151,16 +157,16 @@ function SwapContent() {
               </div>
 
               <div className="space-y-1.5">
-                <div className="flex justify-between font-mono text-[11px] text-white/75">
+                <div className="token-card-sub flex justify-between font-mono text-[11px]">
                   <span>Graduation progress</span>
-                  <span dir="ltr" className="font-semibold text-white">
+                  <span dir="ltr" className="token-card-value font-semibold">
                     {activePct.toFixed(1)}%
                   </span>
                 </div>
-                <div className="h-2 overflow-hidden rounded-full bg-white/15">
+                <div className="token-card-track h-2 overflow-hidden rounded-full">
                   <div
                     className={`h-full rounded-full transition-all ${
-                      activeGraduated ? 'bg-emerald-400' : 'bg-violet-400'
+                      activeGraduated ? 'bg-emerald-500' : 'bg-violet-500'
                     }`}
                     style={{ width: `${activePct}%` }}
                   />
@@ -177,7 +183,7 @@ function SwapContent() {
                 </Link>
                 <Link
                   href={`/liquidity?curve=${activeLaunch.curveAddress}`}
-                  className="inline-flex items-center justify-center rounded-lg border border-white/20 bg-white/10 px-3 py-2 text-xs font-medium text-white backdrop-blur transition hover:bg-white/20"
+                  className="token-card-btn-secondary inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium transition"
                 >
                   Liquidity
                 </Link>
