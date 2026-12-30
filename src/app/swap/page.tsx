@@ -25,6 +25,7 @@ function progressFor(item: DiscoveredLaunch): number {
 }
 
 function SwapContent() {
+  const { t } = useI18n();
   const searchParams = useSearchParams();
   const initialCurveAddress = searchParams.get('curve') ?? undefined;
 
@@ -54,7 +55,18 @@ function SwapContent() {
   }, []);
 
   const activeLaunch = useMemo(() => {
-    if (!selectedCurve) return launches[0] ?? null;
+    if (!selectedCurve) {
+      const activeFirst = [...launches]
+        .filter((l) => l.status === 1)
+        .sort((a, b) => {
+          const ra = BigInt(a.quoteReserve || '0');
+          const rb = BigInt(b.quoteReserve || '0');
+          if (rb > ra) return 1;
+          if (rb < ra) return -1;
+          return b.blockNumber - a.blockNumber;
+        });
+      return activeFirst[0] ?? launches[0] ?? null;
+    }
     const lower = selectedCurve.toLowerCase();
     return (
       launches.find(
@@ -136,13 +148,13 @@ function SwapContent() {
                         : 'status-pill-active'
                   }`}
                 >
-                  {curveStatusLabel(activeLaunch.status)}
+                  {activeLaunch.status === 3 ? t.status.migrated : activeLaunch.status === 2 ? t.status.ready : t.status.active}
                 </span>
               </div>
 
               <div className="flex items-end justify-between gap-3">
                 <div>
-                  <div className="token-card-muted text-[11px]">Reserve / Target</div>
+                  <div className="token-card-muted text-[11px]">{t.swap.reserveThreshold}</div>
                   <div dir="ltr" className="token-card-value font-mono text-sm font-bold">
                     {formatUnits(activeReserve, 18, 4)} / {formatUnits(activeThreshold, 18, 4)} WETH
                   </div>
@@ -158,7 +170,7 @@ function SwapContent() {
 
               <div className="space-y-1.5">
                 <div className="token-card-sub flex justify-between font-mono text-[11px]">
-                  <span>Graduation progress</span>
+                  <span>{t.swap.graduationProgress}</span>
                   <span dir="ltr" className="token-card-value font-semibold">
                     {activePct.toFixed(1)}%
                   </span>
@@ -178,14 +190,14 @@ function SwapContent() {
                   href={`/token/${activeLaunch.curveAddress}`}
                   className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent-600 px-3 py-2 text-xs font-medium text-white transition hover:bg-accent-500"
                 >
-                  Open Full Terminal
+                  {t.swap.openFullTerminal}
                   <ExternalLink className="h-3.5 w-3.5" />
                 </Link>
                 <Link
                   href={`/liquidity?curve=${activeLaunch.curveAddress}`}
                   className="token-card-btn-secondary inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium transition"
                 >
-                  Liquidity
+                  {t.token.liquidityBtn}
                 </Link>
               </div>
             </div>
@@ -197,7 +209,7 @@ function SwapContent() {
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <TrendingUp className="h-4 w-4 text-accent-600" />
-              <h2 className="text-sm font-semibold text-graphite-900">Top Active Curves</h2>
+              <h2 className="text-sm font-semibold text-graphite-900">{t.swap.topActiveCurves}</h2>
             </div>
             <span className="text-[11px] text-graphite-500">
               {loading && launches.length === 0 ? 'Scanning…' : `${launches.length} live`}

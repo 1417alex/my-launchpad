@@ -74,6 +74,18 @@ export interface TranslationDict {
     followOnX: string;
     tickerLive: string;
     tickerEmpty: string;
+    sourceAll: string;
+    sourceLiberty: string;
+    sourceMine: string;
+    filterNear: string;
+    sortReserve: string;
+    sortNewest: string;
+    sortClosest: string;
+    reserveLabel: string;
+    swapBtn: string;
+    emptyLiberty: string;
+    emptyMine: string;
+    connectWalletHint: string;
   };
   swap: {
     title: string;
@@ -82,6 +94,23 @@ export interface TranslationDict {
     shareOnX: string;
     customCurveLabel: string;
     customCurvePlaceholder: string;
+    selectCurveLabel: string;
+    quoteBtn: string;
+    buyOnCurve: string;
+    sellOnCurve: string;
+    approveAndBuy: string;
+    approveAndSell: string;
+    reserveThreshold: string;
+    manualWrapLabel: string;
+    slippageLabel: string;
+    migratedClosed: string;
+    refreshBtn: string;
+    amountLabel: string;
+    walletLabel: string;
+    statusLabel: string;
+    openFullTerminal: string;
+    topActiveCurves: string;
+    graduationProgress: string;
   };
   create: {
     title: string;
@@ -101,6 +130,20 @@ export interface TranslationDict {
   claims: {
     title: string;
     subtitle: string;
+  };
+  token: {
+    backToDiscover: string;
+    refreshBtn: string;
+    liquidityBtn: string;
+    reserveLabel: string;
+    progressLabel: string;
+    graduationPct: string;
+    tradesLabel: string;
+    volume1h: string;
+    volume24h: string;
+    recentTrades: string;
+    shareOnX: string;
+    explorerLink: string;
   };
   docs: {
     title: string;

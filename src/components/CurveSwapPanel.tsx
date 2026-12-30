@@ -979,11 +979,11 @@ export function CurveSwapPanel({
           : canAutoWrap
             ? 'Wrap & Buy'
             : needsApproval
-              ? 'Approve & Buy'
-              : 'Buy on Curve'
+              ? t.swap.approveAndBuy
+              : t.swap.buyOnCurve
         : needsApproval
-          ? 'Approve & Sell'
-          : 'Sell on Curve';
+          ? t.swap.approveAndSell
+          : t.swap.sellOnCurve;
 
   const stepSummaryHint =
     txStep === 'idle' && (canAutoWrap || needsApproval)
@@ -1053,19 +1053,19 @@ export function CurveSwapPanel({
       ) : (
         <div className="grid grid-cols-3 gap-2 rounded-lg border border-graphite-100 bg-canvas p-2.5 text-[11px]">
           <div>
-            <div className="text-[10px] text-graphite-500">Wallet ETH</div>
+            <div className="text-[10px] text-graphite-500">{t.swap.walletLabel} ETH</div>
             <div dir="ltr" className="font-mono font-semibold text-graphite-900">
               {ethBalanceRaw !== null ? formatUnits(ethBalanceRaw, 18, 5) : '—'}
             </div>
           </div>
           <div>
-            <div className="text-[10px] text-graphite-500">Wallet WETH</div>
+            <div className="text-[10px] text-graphite-500">{t.swap.walletLabel} WETH</div>
             <div dir="ltr" className="font-mono font-semibold text-graphite-900">
               {wethBalanceRaw !== null ? formatUnits(wethBalanceRaw, 18, 6) : '—'}
             </div>
           </div>
           <div>
-            <div className="text-[10px] text-graphite-500">Wallet {baseSymbol}</div>
+            <div className="text-[10px] text-graphite-500">{t.swap.walletLabel} {baseSymbol}</div>
             <div dir="ltr" className="font-mono font-semibold text-graphite-900">
               {tokenBalanceRaw !== null ? formatUnits(tokenBalanceRaw, baseDecimals, 4) : '—'}
             </div>
@@ -1076,7 +1076,7 @@ export function CurveSwapPanel({
       <div className="space-y-2.5">
         <div className="flex items-end gap-2.5">
           <label className="min-w-0 flex-1 space-y-1.5">
-            <span className="text-xs font-medium text-graphite-600">Select Token / Curve</span>
+            <span className="text-xs font-medium text-graphite-600">{t.swap.selectCurveLabel}</span>
             <select
               value={
                 dropdownCurves.some((c) => c.curveAddress.toLowerCase() === curveInput.trim().toLowerCase())
@@ -1115,7 +1115,7 @@ export function CurveSwapPanel({
             className="inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-lg border border-graphite-100 bg-canvas px-3.5 text-xs font-medium text-graphite-700 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${discovering ? 'animate-spin' : ''}`} />
-            Refresh
+            {t.swap.refreshBtn}
           </button>
         </div>
 
@@ -1152,7 +1152,7 @@ export function CurveSwapPanel({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1 font-medium text-emerald-800">
                 <CheckCircle2 className="h-3.5 w-3.5" />
-                Status: {curveStatusLabel(curveInfo.status)} ({curveInfo.status})
+                {t.swap.statusLabel}: {curveInfo.status === 3 ? t.status.migrated : curveInfo.status === 2 ? t.status.ready : t.status.active} ({curveInfo.status})
               </span>
               <a
                 href={getExplorerAddressUrl(curveInfo.baseToken)}
@@ -1166,7 +1166,7 @@ export function CurveSwapPanel({
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
               <span>
-                Reserve / Threshold:{' '}
+                {t.swap.reserveThreshold}:{' '}
                 <strong>
                   {formatUnits(curveInfo.quoteReserve, 18, 10)} /{' '}
                   {formatUnits(curveInfo.migrationQuoteThreshold, 18, 10)} WETH
@@ -1220,7 +1220,7 @@ export function CurveSwapPanel({
         <div className="grid grid-cols-2 gap-2">
           <label className="space-y-1">
             <span className="text-[11px] text-graphite-500">
-              Amount ({side === 'buy' ? 'WETH' : baseSymbol})
+              {t.swap.amountLabel} ({side === 'buy' ? 'WETH' : baseSymbol})
             </span>
             <input
               type="text"
@@ -1264,7 +1264,7 @@ export function CurveSwapPanel({
           )}
 
           <div className="flex items-center gap-1">
-            <span className="text-[10px] text-graphite-500">Slippage:</span>
+            <span className="text-[10px] text-graphite-500">{t.swap.slippageLabel}:</span>
             {SLIPPAGE_PRESETS.map((preset) => (
               <button
                 key={preset.bps}
@@ -1316,13 +1316,13 @@ export function CurveSwapPanel({
       {isMigrated && curveInfo ? (
         <div className="space-y-2.5 rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-xs">
           <p className="font-medium text-emerald-800">
-            Curve migrated to pool — trading on curve is closed
+            {t.swap.migratedClosed}
           </p>
           <Link
             href={`/liquidity?curve=${curveInfo.curveAddr}`}
             className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent-600 px-3.5 py-2 font-medium text-white transition hover:bg-accent-500"
           >
-            Liquidity
+            {t.discover.liquidityBtn}
             <ExternalLink className="h-3.5 w-3.5" />
           </Link>
         </div>
@@ -1336,7 +1336,7 @@ export function CurveSwapPanel({
               className="inline-flex items-center justify-center gap-1 rounded-lg border border-graphite-100 bg-canvas px-3.5 py-2 font-medium text-graphite-800 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${quoting ? 'animate-spin' : ''}`} />
-              Quote
+              {t.swap.quoteBtn}
             </button>
             <button
               type="button"
@@ -1366,7 +1366,7 @@ export function CurveSwapPanel({
           className="inline-flex items-center gap-1 text-[11px] font-medium text-graphite-500 hover:text-accent-600"
         >
           {showManualWrap ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-          Manual Wrap / Unwrap (ETH ↔ WETH)
+          {t.swap.manualWrapLabel}
         </button>
 
         {showManualWrap && (

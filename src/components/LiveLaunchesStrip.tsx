@@ -23,7 +23,10 @@ import {
 import { buildShareOnXUrl } from '@/lib/social';
 import { shortAddress } from '@/lib/wallet';
 import { useI18n } from '@/i18n/I18nProvider';
+import { useWallet } from '@/components/WalletProvider';
+import { readSavedCurves } from '@/lib/launched-tokens';
 
+type SourceFilter = 'all' | 'liberty' | 'mine';
 type StatusFilter = 'all' | 'active' | 'near' | 'migrated';
 type SortOption = 'reserve' | 'newest' | 'closest';
 type ViewMode = 'grid' | 'list';
@@ -38,7 +41,10 @@ function progressFor(item: DiscoveredLaunch): number {
 
 export function LiveLaunchesStrip() {
   const { t } = useI18n();
+  const { address } = useWallet();
   const [launches, setLaunches] = useState<DiscoveredLaunch[]>([]);
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
+  const [savedAddresses, setSavedAddresses] = useState<Set<string>>(() => new Set());
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [scannedBlocks, setScannedBlocks] = useState<number>(0);
@@ -61,6 +67,7 @@ export function LiveLaunchesStrip() {
       setError(snapshot.error);
       setScannedBlocks(snapshot.scannedBlocks);
     });
+    setSavedAddresses(new Set(readSavedCurves().map((c) => c.curveAddress.toLowerCase())));
     triggerRefresh(false);
     return unsubscribe;
   }, [triggerRefresh]);
@@ -89,9 +96,21 @@ export function LiveLaunchesStrip() {
     };
   }, [launches]);
 
+  const libertyPinnedSet = useMemo(
+    () => new Set(BRAND_CONFIG.pinnedCurves.map((c) => c.curveAddress.toLowerCase())),
+    [],
+  );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = launches.filter((item) => {
+      const addrLower = item.curveAddress.toLowerCase();
+      if (sourceFilter === 'liberty' && !libertyPinnedSet.has(addrLower) && !savedAddresses.has(addrLower)) {
+        return false;
+      }
+      if (sourceFilter === 'mine' && !savedAddresses.has(addrLower)) {
+        return false;
+      }
       if (filter === 'active' && item.status !== 1) return false;
       if (filter === 'near' && (item.status === 3 || (progressFor(item) < 50 && item.status !== 2))) return false;
       if (filter === 'migrated' && item.status !== 3) return false;
@@ -117,7 +136,7 @@ export function LiveLaunchesStrip() {
       if (rb < ra) return -1;
       return b.blockNumber - a.blockNumber;
     });
-  }, [launches, search, filter, sortBy]);
+  }, [launches, search, filter, sortBy, sourceFilter, libertyPinnedSet, savedAddresses]);
 
   const leaderboard = useMemo(() => {
     return [...launches]
@@ -213,6 +232,30 @@ export function LiveLaunchesStrip() {
             </button>
           </div>
 
+          {/* Compact Source Toggle: All Ammora / Liberty Only / My Tokens */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                ['all', t.discover.sourceAll],
+                ['liberty', t.discover.sourceLiberty],
+                ['mine', t.discover.sourceMine],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setSourceFilter(key)}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                  sourceFilter === key
+                    ? 'bg-accent-50 text-accent-600 ring-1 ring-accent-100'
+                    : 'text-graphite-500 hover:bg-canvas hover:text-graphite-900'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
           {/* Filter Tabs + Sort + Grid/List + 3x/4x Density */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -220,7 +263,7 @@ export function LiveLaunchesStrip() {
                 [
                   ['all', `${t.discover.filterAll} (${stats.total})`],
                   ['active', `${t.discover.statActive} (${stats.activeCount})`],
-                  ['near', `Near Graduation ≥50% (${stats.nearCount})`],
+                  ['near', `${t.discover.filterNear} (${stats.nearCount})`],
                   ['migrated', `${t.discover.statMigrated} (${stats.migratedCount})`],
                 ] as const
               ).map(([key, label]) => (
@@ -248,9 +291,9 @@ export function LiveLaunchesStrip() {
                 aria-label="Sort tokens"
                 className="rounded-lg border border-graphite-100 bg-canvas px-2.5 py-1.5 text-xs font-medium text-graphite-700 focus:border-accent-600 focus:outline-none"
               >
-                <option value="reserve">Highest Reserve</option>
-                <option value="newest">Newest</option>
-                <option value="closest">Closest to Graduation</option>
+                <option value="reserve">{t.discover.sortReserve}</option>
+                <option value="newest">{t.discover.sortNewest}</option>
+                <option value="closest">{t.discover.sortClosest}</option>
               </select>
 
               <div className="inline-flex rounded-lg border border-graphite-100 bg-canvas p-0.5">
@@ -318,7 +361,15 @@ export function LiveLaunchesStrip() {
 
           {!loading && !error && filtered.length === 0 && (
             <div className="rounded-lg border border-graphite-100 bg-canvas p-8 text-center text-xs text-graphite-500">
-              <p>{t.discover.emptyState}</p>
+              <p>
+                {sourceFilter === 'liberty'
+                  ? t.discover.emptyLiberty
+                  : sourceFilter === 'mine'
+                    ? address
+                      ? t.discover.emptyMine
+                      : t.discover.connectWalletHint
+                    : t.discover.emptyState}
+              </p>
               <Link href="/create" className="mt-2 inline-block font-medium text-accent-600 hover:underline">
                 {t.discover.launchLink}
               </Link>
@@ -390,7 +441,7 @@ export function LiveLaunchesStrip() {
                         {/* Sparkline + Key Stats */}
                         <div className="flex items-end justify-between gap-3 pt-1">
                           <div>
-                            <div className="token-card-muted text-[10px]">Reserve</div>
+                            <div className="token-card-muted text-[10px]">{t.discover.reserveLabel}</div>
                             <div dir="ltr" className="token-card-value font-mono text-sm font-bold">
                               {formatUnits(reserve, 18, 4)} WETH
                             </div>
@@ -425,13 +476,13 @@ export function LiveLaunchesStrip() {
                           href={`/token/${item.curveAddress}`}
                           className="flex-1 rounded-lg bg-accent-600 px-3 py-1.5 text-center text-[11px] font-medium text-white transition hover:bg-accent-500"
                         >
-                          Trade
+                          {t.discover.trade}
                         </Link>
                         <Link
                           href={`/swap?curve=${item.curveAddress}`}
                           className="token-card-btn-secondary rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition"
                         >
-                          Swap
+                          {t.discover.swapBtn}
                         </Link>
                         <a
                           href={shareHref}
@@ -529,7 +580,7 @@ export function LiveLaunchesStrip() {
                             href={`/token/${item.curveAddress}`}
                             className="inline-flex rounded-lg bg-accent-600 px-3 py-1 text-[11px] font-medium text-white hover:bg-accent-500"
                           >
-                            Trade
+                            {t.discover.trade}
                           </Link>
                         </td>
                       </tr>

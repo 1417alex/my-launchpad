@@ -16,10 +16,10 @@ import { TokenPriceChart } from '@/components/TokenPriceChart';
 import { TokenAvatar } from '@/components/TokenVisuals';
 import { REFRESH_BALANCES_EVENT } from '@/components/WalletProvider';
 import { BRAND_CONFIG } from '@/config/brand';
+import { useI18n } from '@/i18n/I18nProvider';
 import { getExplorerAddressUrl, getExplorerTxUrl } from '@/config/chain';
 import {
   assertAddress,
-  curveStatusLabel,
   decodeAddress,
   decodeString,
   decodeUint256,
@@ -155,6 +155,7 @@ function TokenPageSkeleton() {
 }
 
 export default function TokenDetailPage() {
+  const { t } = useI18n();
   const params = useParams();
   const router = useRouter();
   const rawParam = typeof params?.address === 'string' ? params.address.trim() : '';
@@ -368,7 +369,7 @@ export default function TokenDetailPage() {
           className="inline-flex items-center gap-1.5 text-xs font-medium text-graphite-500 transition hover:text-accent-600"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
-          Back to Discover
+          {t.token.backToDiscover}
         </Link>
         {meta && (
           <button
@@ -381,7 +382,7 @@ export default function TokenDetailPage() {
             className="inline-flex items-center gap-1.5 rounded-lg border border-graphite-100 bg-surface px-3 py-1.5 text-xs font-medium text-graphite-700 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${refreshingMeta || loadingHistory ? 'animate-spin' : ''}`} />
-            {refreshingMeta || loadingHistory ? 'Updating…' : 'Refresh'}
+            {refreshingMeta || loadingHistory ? '…' : t.token.refreshBtn}
           </button>
         )}
       </div>
@@ -426,7 +427,7 @@ export default function TokenDetailPage() {
                             : 'status-pill-active'
                       }`}
                     >
-                      {curveStatusLabel(meta.status)}
+                      {meta.status === 3 ? t.status.migrated : meta.status === 2 ? t.status.ready : t.status.active}
                     </span>
                   </div>
 
@@ -450,7 +451,7 @@ export default function TokenDetailPage() {
                       rel="noreferrer"
                       className="inline-flex items-center gap-1 hover:text-accent-600"
                     >
-                      Explorer <ExternalLink className="h-3 w-3" />
+                      {t.token.explorerLink} <ExternalLink className="h-3 w-3" />
                     </a>
                     <a
                       href={shareHref}
@@ -458,7 +459,7 @@ export default function TokenDetailPage() {
                       rel="noreferrer"
                       className="inline-flex items-center gap-1 hover:text-accent-600"
                     >
-                      Share on X <Share2 className="h-3 w-3" />
+                      {t.token.shareOnX} <Share2 className="h-3 w-3" />
                     </a>
                   </div>
                 </div>
@@ -466,13 +467,13 @@ export default function TokenDetailPage() {
 
               <div className="token-card-value flex flex-wrap items-center gap-5">
                 <div>
-                  <div className="token-card-muted text-[11px]">Reserve</div>
+                  <div className="token-card-muted text-[11px]">{t.token.reserveLabel}</div>
                   <div dir="ltr" className="font-mono text-lg font-bold">
                     {formatUnits(meta.quoteReserve, 18, 4)} WETH
                   </div>
                 </div>
                 <div>
-                  <div className="token-card-muted text-[11px]">Progress</div>
+                  <div className="token-card-muted text-[11px]">{t.token.progressLabel}</div>
                   <div dir="ltr" className="token-card-accent-pct font-mono text-lg font-bold">
                     {progressPct.toFixed(1)}%
                   </div>
@@ -481,7 +482,7 @@ export default function TokenDetailPage() {
                   href={`/liquidity?curve=${meta.curveAddress}`}
                   className="token-card-btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium transition"
                 >
-                  Liquidity
+                  {t.token.liquidityBtn}
                 </Link>
               </div>
             </div>
@@ -500,31 +501,31 @@ export default function TokenDetailPage() {
 
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
                 <div className="rounded-xl border border-graphite-100 bg-surface p-3.5">
-                  <div className="text-[11px] text-graphite-500">Reserve (WETH)</div>
+                  <div className="text-[11px] text-graphite-500">{t.token.reserveLabel} (WETH)</div>
                   <div dir="ltr" className="mt-1 font-mono text-sm font-semibold text-graphite-900">
                     {formatUnits(meta.quoteReserve, 18, 4)}
                   </div>
                 </div>
                 <div className="rounded-xl border border-graphite-100 bg-surface p-3.5">
-                  <div className="text-[11px] text-graphite-500">Graduation %</div>
+                  <div className="text-[11px] text-graphite-500">{t.token.graduationPct}</div>
                   <div dir="ltr" className="mt-1 font-mono text-sm font-semibold text-emerald-500">
                     {progressPct.toFixed(1)}%
                   </div>
                 </div>
                 <div className="rounded-xl border border-graphite-100 bg-surface p-3.5">
-                  <div className="text-[11px] text-graphite-500">Trades</div>
+                  <div className="text-[11px] text-graphite-500">{t.token.tradesLabel}</div>
                   <div dir="ltr" className="mt-1 font-mono text-sm font-semibold text-graphite-900">
                     {history ? history.totalTrades : loadingHistory ? '…' : '0'}
                   </div>
                 </div>
                 <div className="rounded-xl border border-graphite-100 bg-surface p-3.5">
-                  <div className="text-[11px] text-graphite-500">1h Volume</div>
+                  <div className="text-[11px] text-graphite-500">{t.token.volume1h}</div>
                   <div dir="ltr" className="mt-1 font-mono text-sm font-semibold text-graphite-900">
                     {history ? `${formatUnits(history.volume1h, 18, 4)} WETH` : loadingHistory ? '…' : '0 WETH'}
                   </div>
                 </div>
                 <div className="col-span-2 rounded-xl border border-graphite-100 bg-surface p-3.5 sm:col-span-1">
-                  <div className="text-[11px] text-graphite-500">24h Volume</div>
+                  <div className="text-[11px] text-graphite-500">{t.token.volume24h}</div>
                   <div dir="ltr" className="mt-1 font-mono text-sm font-semibold text-graphite-900">
                     {history ? `${formatUnits(history.volume24h, 18, 4)} WETH` : loadingHistory ? '…' : '0 WETH'}
                   </div>
@@ -542,7 +543,7 @@ export default function TokenDetailPage() {
 
               <section className="space-y-3 rounded-xl border border-graphite-100 bg-surface p-4">
                 <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-sm font-semibold text-graphite-900">Recent Trades</h2>
+                  <h2 className="text-sm font-semibold text-graphite-900">{t.token.recentTrades}</h2>
                   <span className="text-[10px] text-graphite-500">
                     {loadingHistory ? 'Updating…' : `${history?.totalTrades ?? 0} on-chain`}
                   </span>
