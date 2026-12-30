@@ -510,6 +510,48 @@ export function LiveLaunchesStrip() {
             </div>
           )}
 
+          {/* Pulsing Skeleton Cards on Initial Empty Load */}
+          {launches.length === 0 && loading && !error && !directLookupLoading && !directLookupNotFound && (
+            <div className={`grid ${gridColsCls}`} aria-busy="true" aria-label="Loading launches">
+              {[0, 1, 2, 3, 4, 5].map((idx) => (
+                <div
+                  key={idx}
+                  className="animate-pulse space-y-3 rounded-xl border border-graphite-100 bg-canvas p-4"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <div className="h-10 w-10 shrink-0 rounded-xl bg-graphite-100" />
+                      <div className="space-y-1.5">
+                        <div className="h-4 w-20 rounded bg-graphite-100" />
+                        <div className="h-3 w-24 rounded bg-graphite-100/70" />
+                      </div>
+                    </div>
+                    <div className="h-5 w-12 rounded-full bg-graphite-100" />
+                  </div>
+                  <div className="flex items-end justify-between gap-3 pt-1">
+                    <div className="space-y-1.5">
+                      <div className="h-2.5 w-12 rounded bg-graphite-100/70" />
+                      <div className="h-4 w-24 rounded bg-graphite-100" />
+                    </div>
+                    <div className="h-7 w-24 rounded bg-graphite-100/60" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="flex justify-between">
+                      <div className="h-2.5 w-16 rounded bg-graphite-100/60" />
+                      <div className="h-2.5 w-8 rounded bg-graphite-100/60" />
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-graphite-100" />
+                  </div>
+                  <div className="flex items-center gap-2 pt-1">
+                    <div className="h-7 flex-1 rounded-lg bg-graphite-100" />
+                    <div className="h-7 w-12 rounded-lg bg-graphite-100/70" />
+                    <div className="h-7 w-7 rounded-lg bg-graphite-100/70" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Full-Bleed Visual Grid View */}
           {filtered.length > 0 && viewMode === 'grid' && (
             <div className={`grid ${gridColsCls}`}>

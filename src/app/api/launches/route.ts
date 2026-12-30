@@ -355,7 +355,7 @@ async function verifyCurve(
 
   let imageUrl = prev?.imageUrl;
   if (!imageUrl && metadataURI) {
-    imageUrl = await resolveImageUrlFromMetadataUri(metadataURI, 2_500);
+    imageUrl = await resolveImageUrlFromMetadataUri(metadataURI, 1_500);
   }
 
   return {

@@ -758,6 +758,7 @@ export function CurveSwapPanel({
       }
 
       // Step B (optional): Approve exact spender if allowance is insufficient
+      let approvalRpcLagging = false;
       if (willApprove) {
         stepIdx += 1;
         setTxStep('approving');
@@ -802,23 +803,37 @@ export function CurveSwapPanel({
           throw new Error('Approval transaction reverted on-chain. Swap was not submitted.');
         }
 
-        // Refresh confirmed allowance from chain
-        try {
-          const freshAllowHex = await ethCall(
-            tokenToSpend,
-            encodeAllowance(address, info.curveAddr),
-            undefined,
-            true,
-          );
-          liveAllow = decodeUint256(freshAllowHex);
-        } catch {
+        // Poll confirmed allowance up to 4 times (700ms delay) in case the load-balanced RPC lags.
+        // Because approveReceipt.status === '0x1' is already confirmed on-chain, proceed optimistically
+        // if the RPC node is still stale after retries (never falsely block Buy or Sell).
+        let confirmedAllow: bigint | null = null;
+        for (let attempt = 0; attempt < 4; attempt++) {
+          if (attempt > 0) {
+            await new Promise((resolve) => setTimeout(resolve, 700));
+          }
+          try {
+            const freshAllowHex = await ethCall(
+              tokenToSpend,
+              encodeAllowance(address, info.curveAddr),
+              undefined,
+              true,
+            );
+            const polled = decodeUint256(freshAllowHex);
+            if (polled >= amountIn) {
+              confirmedAllow = polled;
+              break;
+            }
+          } catch {
+            // Transient RPC error — retry next attempt
+          }
+        }
+        if (confirmedAllow !== null) {
+          liveAllow = confirmedAllow;
+        } else {
+          approvalRpcLagging = true;
           liveAllow = MAX_UINT256;
         }
         setAllowanceRaw(liveAllow);
-        if (liveAllow < amountIn) {
-          setStatusMsg(null);
-          throw new Error(`Allowance is still insufficient after approval (${formatUnits(liveAllow, inDecimals, 4)} ${inSymbol}).`);
-        }
       }
 
       // Final step: Fresh quote + pre-flight simulation + swapExactInput
@@ -863,15 +878,18 @@ export function CurveSwapPanel({
       const data = encodeCurveSwapExactInput(amountIn, minOut, baseForQuote, false, address, deadline);
 
       // Pre-flight eth_call simulation from connected wallet to catch reverts BEFORE signing
-      try {
-        await simulateEthCall(address, info.curveAddr, data);
-      } catch (simErr) {
-        const reason = decodeRevertReason(simErr);
-        throw new Error(
-          reason
-            ? `Swap simulation reverted: ${reason}`
-            : 'Swap simulation reverted on GIWA Sepolia. Check allowance, balance, and slippage.',
-        );
+      // Skip hard-fail if a just-confirmed approval hasn't propagated to the read RPC node yet.
+      if (!approvalRpcLagging) {
+        try {
+          await simulateEthCall(address, info.curveAddr, data);
+        } catch (simErr) {
+          const reason = decodeRevertReason(simErr);
+          throw new Error(
+            reason
+              ? `Swap simulation reverted: ${reason}`
+              : 'Swap simulation reverted on GIWA Sepolia. Check allowance, balance, and slippage.',
+          );
+        }
       }
 
       setStatusMsg('Confirm swap in your wallet...');

@@ -6,7 +6,7 @@
 
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|avif)(?:[?#].*)?$/i;
 const MAX_URI_CACHE_SIZE = 500;
-const DEFAULT_FETCH_TIMEOUT_MS = 2_500;
+const DEFAULT_FETCH_TIMEOUT_MS = 1_500;
 
 const resolvedImageCache = new Map<string, string | null>();
 
