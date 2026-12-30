@@ -20,6 +20,7 @@ import {
   PlusCircle,
   Send,
   Sun,
+  type LucideIcon,
 } from 'lucide-react';
 import { BRAND_CONFIG } from '@/config/brand';
 import { useLaunchpad } from '@/components/RoleProvider';
@@ -48,16 +49,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     { href: '/docs', label: t.nav.docs, icon: BookOpen },
   ];
 
-  const socialItems = [
+  interface SidebarLink {
+    label: string;
+    href: string;
+    icon: LucideIcon;
+  }
+
+  const rawSocialItems: (SidebarLink | null)[] = [
     BRAND_CONFIG.twitterUrl ? { label: 'X / Twitter', href: BRAND_CONFIG.twitterUrl, icon: AtSign } : null,
     BRAND_CONFIG.telegramUrl ? { label: 'Telegram', href: BRAND_CONFIG.telegramUrl, icon: Send } : null,
     BRAND_CONFIG.discordUrl ? { label: 'Discord', href: BRAND_CONFIG.discordUrl, icon: MessageSquare } : null,
     BRAND_CONFIG.websiteUrl ? { label: 'Website', href: BRAND_CONFIG.websiteUrl, icon: Globe } : null,
     BRAND_CONFIG.docsUrl ? { label: 'Docs', href: BRAND_CONFIG.docsUrl, icon: FileText } : null,
     { label: 'Explorer', href: 'https://sepolia-explorer.giwa.io', icon: Blocks },
-  ].filter((x): x is { label: string; href: string; icon: React.ComponentType<{ className?: string }> } =>
-    Boolean(x),
-  );
+  ];
+  const socialItems = rawSocialItems.filter((x): x is SidebarLink => x !== null);
 
   return (
     <div className="flex min-h-screen flex-col bg-canvas text-graphite-900">
