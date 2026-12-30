@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import {
   CheckCircle2,
   ChevronDown,
@@ -93,6 +94,37 @@ function computeSafeBuyAmount(quoteReserve: bigint, threshold: bigint): string {
 
 function isRevertLike(msg: string): boolean {
   return /revert|call exception|invalid opcode|execution reverted|missing revert data/i.test(msg);
+}
+
+function isTransientRpcError(msg: string): boolean {
+  return /429|rate|too many|limit|timeout|timed out|abort|network|failed to fetch|fetch|econn|502|503|504|unavailable|internal error/i.test(
+    msg,
+  );
+}
+
+/**
+ * Picks the best default curve when no explicit address is supplied:
+ * 1) Active (status === 1) curve with highest WETH reserve from live discovery.
+ * 2) Any Active (status === 1) curve from saved curves.
+ * 3) First available saved/discovered curve (fallback when zero active curves exist).
+ */
+function pickDefaultCurveAddress(saved: Array<{ curveAddress: string; status?: number }>): string {
+  const discovered = getDiscoverySnapshot().launches;
+  const activeDiscovered = discovered
+    .filter((l) => l.status === 1)
+    .sort((a, b) => {
+      const ra = BigInt(a.quoteReserve || '0');
+      const rb = BigInt(b.quoteReserve || '0');
+      if (rb > ra) return 1;
+      if (rb < ra) return -1;
+      return b.blockNumber - a.blockNumber;
+    });
+  if (activeDiscovered[0]) return activeDiscovered[0].curveAddress;
+
+  const activeSaved = saved.find((c) => c.status === 1);
+  if (activeSaved) return activeSaved.curveAddress;
+
+  return saved[0]?.curveAddress ?? discovered[0]?.curveAddress ?? '';
 }
 
 export function CurveSwapPanel({
@@ -264,7 +296,7 @@ export function CurveSwapPanel({
         setCurveInput((prev) => {
           if (prev.trim()) return prev;
           if (initialCurveAddress?.trim()) return initialCurveAddress.trim();
-          return refreshed[0]?.curveAddress ?? '';
+          return pickDefaultCurveAddress(refreshed);
         });
       } catch (err) {
         setSavedCurves(readSavedCurves());
@@ -284,8 +316,9 @@ export function CurveSwapPanel({
     setSavedCurves(local);
     if (initialCurveAddress?.trim()) {
       setCurveInput(initialCurveAddress.trim());
-    } else if (local[0]) {
-      setCurveInput(local[0].curveAddress);
+    } else {
+      const preferred = pickDefaultCurveAddress(local);
+      if (preferred) setCurveInput(preferred);
     }
     void runDiscovery(false);
   }, [initialCurveAddress, runDiscovery]);
@@ -379,7 +412,7 @@ export function CurveSwapPanel({
           // ignore storage errors
         }
 
-        if (autoSetBuyAmount && side === 'buy') {
+        if (autoSetBuyAmount && side === 'buy' && info.status === 1) {
           const safeAmt = computeSafeBuyAmount(quoteReserve, migrationQuoteThreshold);
           setAmountInput(safeAmt);
           void fetchQuote(info, 'buy', safeAmt, true);
@@ -388,8 +421,24 @@ export function CurveSwapPanel({
         return info;
       } catch (err) {
         const rawMsg = err instanceof Error ? err.message : '';
+        const lowerTrimmed = trimmed.toLowerCase();
+        const isKnownCurve =
+          getDiscoverySnapshot().launches.some(
+            (l) =>
+              l.curveAddress.toLowerCase() === lowerTrimmed ||
+              l.tokenAddress.toLowerCase() === lowerTrimmed,
+          ) ||
+          readSavedCurves().some(
+            (c) =>
+              c.curveAddress.toLowerCase() === lowerTrimmed ||
+              c.tokenAddress.toLowerCase() === lowerTrimmed,
+          );
         setCurveInfo(null);
-        setCurveCheckError(isRateLimitError(rawMsg) ? RPC_BUSY_MSG : NOT_A_CURVE_MSG);
+        if (isRateLimitError(rawMsg) || isTransientRpcError(rawMsg) || isKnownCurve) {
+          setCurveCheckError(RPC_BUSY_MSG);
+        } else {
+          setCurveCheckError(NOT_A_CURVE_MSG);
+        }
         return null;
       } finally {
         setCheckingCurve(false);
@@ -448,6 +497,11 @@ export function CurveSwapPanel({
       setErrorMsg(NOT_A_CURVE_MSG);
       return;
     }
+    if (info.status === 3) {
+      setQuoteResult(null);
+      setStatusMsg('Curve migrated to pool — trading on curve is closed.');
+      return;
+    }
     await fetchQuote(info, side, amountInput, false);
   }
 
@@ -459,6 +513,7 @@ export function CurveSwapPanel({
     setErrorMsg(null);
     setStatusMsg(null);
 
+    if (curveInfo?.status === 3) return;
     if (nextSide === 'buy' && curveInfo) {
       const safeAmt = computeSafeBuyAmount(curveInfo.quoteReserve, curveInfo.migrationQuoteThreshold);
       setAmountInput(safeAmt);
@@ -939,6 +994,12 @@ export function CurveSwapPanel({
           : `2 wallet signatures: Approve ${side === 'sell' ? baseSymbol : 'WETH'} → Swap`
       : null;
 
+  const isMigrated = curveInfo?.status === 3;
+  const dropdownCurves = savedCurves.filter((c) => {
+    const isCurrent = c.curveAddress.toLowerCase() === curveInput.trim().toLowerCase();
+    return c.status === 1 || isCurrent;
+  });
+
   const lastEmittedCurveRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -1018,7 +1079,7 @@ export function CurveSwapPanel({
             <span className="text-xs font-medium text-graphite-600">Select Token / Curve</span>
             <select
               value={
-                savedCurves.some((c) => c.curveAddress.toLowerCase() === curveInput.trim().toLowerCase())
+                dropdownCurves.some((c) => c.curveAddress.toLowerCase() === curveInput.trim().toLowerCase())
                   ? curveInput.trim()
                   : ''
               }
@@ -1033,12 +1094,12 @@ export function CurveSwapPanel({
               }}
               className="min-h-[42px] w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 font-mono text-xs text-graphite-900 focus:border-accent-600 focus:outline-none"
             >
-              {savedCurves.length === 0 ? (
-                <option value="">{discovering ? 'Discovering live launches…' : 'No live curves found yet'}</option>
+              {dropdownCurves.length === 0 ? (
+                <option value="">{discovering ? 'Discovering live launches…' : 'No active curves found yet'}</option>
               ) : (
-                <option value="">Choose a live curve…</option>
+                <option value="">Choose an active curve…</option>
               )}
-              {savedCurves.map((c) => (
+              {dropdownCurves.map((c) => (
                 <option key={c.curveAddress} value={c.curveAddress}>
                   {c.symbol} — {shortAddress(c.curveAddress)}
                   {c.status ? ` [${curveStatusLabel(c.status)}]` : ''}
@@ -1080,7 +1141,7 @@ export function CurveSwapPanel({
           <p className="text-[11px] text-graphite-500">Verifying bonding curve contract on GIWA Sepolia...</p>
         )}
 
-        {curveCheckError && (
+        {!checkingCurve && curveCheckError && (
           <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
             {curveCheckError}
           </div>
@@ -1252,35 +1313,50 @@ export function CurveSwapPanel({
         )}
       </div>
 
-      <div className="space-y-1.5">
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            disabled={busy || quoting || !curveInfo}
-            onClick={() => void handleQuote()}
-            className="inline-flex items-center justify-center gap-1 rounded-lg border border-graphite-100 bg-canvas px-3.5 py-2 font-medium text-graphite-800 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
+      {isMigrated && curveInfo ? (
+        <div className="space-y-2.5 rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-xs">
+          <p className="font-medium text-emerald-800">
+            Curve migrated to pool — trading on curve is closed
+          </p>
+          <Link
+            href={`/liquidity?curve=${curveInfo.curveAddr}`}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent-600 px-3.5 py-2 font-medium text-white transition hover:bg-accent-500"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${quoting ? 'animate-spin' : ''}`} />
-            Quote
-          </button>
-          <button
-            type="button"
-            disabled={busy || !address || !isOnGiwaSepolia || !curveInfo}
-            onClick={() => void handleSwap()}
-            className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 font-medium text-white transition disabled:cursor-not-allowed disabled:bg-graphite-300 ${
-              (needsApproval || canAutoWrap) && txStep === 'idle'
-                ? 'bg-accent-600 hover:bg-accent-500 ring-1 ring-amber-400/50'
-                : 'bg-accent-600 hover:bg-accent-500'
-            }`}
-          >
-            {txStep !== 'idle' && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
-            {primaryBtnLabel}
-          </button>
+            Liquidity
+            <ExternalLink className="h-3.5 w-3.5" />
+          </Link>
         </div>
-        {stepSummaryHint && (
-          <p className="text-center text-[10px] text-graphite-500">{stepSummaryHint}</p>
-        )}
-      </div>
+      ) : (
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={busy || quoting || !curveInfo}
+              onClick={() => void handleQuote()}
+              className="inline-flex items-center justify-center gap-1 rounded-lg border border-graphite-100 bg-canvas px-3.5 py-2 font-medium text-graphite-800 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${quoting ? 'animate-spin' : ''}`} />
+              Quote
+            </button>
+            <button
+              type="button"
+              disabled={busy || !address || !isOnGiwaSepolia || !curveInfo}
+              onClick={() => void handleSwap()}
+              className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 font-medium text-white transition disabled:cursor-not-allowed disabled:bg-graphite-300 ${
+                (needsApproval || canAutoWrap) && txStep === 'idle'
+                  ? 'bg-accent-600 hover:bg-accent-500 ring-1 ring-amber-400/50'
+                  : 'bg-accent-600 hover:bg-accent-500'
+              }`}
+            >
+              {txStep !== 'idle' && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
+              {primaryBtnLabel}
+            </button>
+          </div>
+          {stepSummaryHint && (
+            <p className="text-center text-[10px] text-graphite-500">{stepSummaryHint}</p>
+          )}
+        </div>
+      )}
 
       {/* Collapsed manual Wrap / Unwrap ETH <-> WETH (buying auto-wraps automatically) */}
       <div className="border-t border-graphite-100 pt-3">
