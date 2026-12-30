@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 
 const GRADIENTS = [
   'from-violet-600/35 via-indigo-900/50 to-obsidian-950',
@@ -38,15 +38,27 @@ export function getTokenMonogram(symbol: string): string {
 
 export function TokenAvatar({
   symbol,
+  name,
   seed,
   status,
+  imageUrl,
   size = 'md',
+  className = '',
 }: {
   symbol: string;
+  name?: string;
   seed: string;
   status: number;
+  imageUrl?: string;
   size?: 'sm' | 'md' | 'lg';
+  className?: string;
 }) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [imageUrl]);
+
   const monogram = getTokenMonogram(symbol);
   const hue = status === 3 ? 158 : status === 2 ? 165 : 255 + (hashString(seed) % 45);
   const sizeCls =
@@ -56,9 +68,24 @@ export function TokenAvatar({
         ? 'h-8 w-8 rounded-lg text-[11px]'
         : 'h-10 w-10 rounded-xl text-xs';
 
+  const trimmedUrl = imageUrl?.trim();
+  const showImage = Boolean(trimmedUrl && !imgFailed);
+
+  if (showImage) {
+    return (
+      <img
+        src={trimmedUrl}
+        alt={name || symbol || 'Token logo'}
+        loading="lazy"
+        onError={() => setImgFailed(true)}
+        className={`shrink-0 border border-white/15 bg-graphite-100/20 object-cover shadow-inner ${sizeCls} ${className}`}
+      />
+    );
+  }
+
   return (
     <div
-      className={`flex shrink-0 items-center justify-center border border-white/15 font-mono font-bold text-white shadow-inner ${sizeCls}`}
+      className={`flex shrink-0 items-center justify-center border border-white/15 font-mono font-bold text-white shadow-inner ${sizeCls} ${className}`}
       style={{
         background: `linear-gradient(135deg, hsla(${hue}, 82%, 58%, 0.9), hsla(${(hue + 28) % 360}, 70%, 32%, 0.95))`,
       }}

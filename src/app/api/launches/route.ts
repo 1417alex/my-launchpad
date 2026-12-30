@@ -10,6 +10,7 @@ import {
   encodeSymbol,
 } from '@/lib/ammora-onchain-encoder';
 import type { DiscoveredLaunch } from '@/lib/discover-giwa-launches';
+import { decodeAbiStringFromData, resolveImageUrlFromMetadataUri } from '@/lib/token-metadata';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -26,13 +27,18 @@ const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 const LIBERTY_CONFIG_ID = (process.env.NEXT_PUBLIC_AMMORA_CONFIG_ID || '288').trim();
 
 const CACHE_TTL_MS = 20_000;
-const SCAN_BLOCKS = 30_000n;
-const PRIMARY_CHUNK = 10_000n;
-const FALLBACK_CHUNK = 2_500n;
-const MAX_CURVES = 80;
-const VERIFY_CONCURRENCY = 6;
+// GIWA Sepolia runs ~1 block/sec (~86,400 blocks/day).
+// 400,000 blocks covers ~4.6 days of launches.
+const SCAN_BLOCKS = 400_000n;
+const PRIMARY_CHUNK = 50_000n;
+const MID_FALLBACK_CHUNK = 10_000n;
+const MIN_FALLBACK_CHUNK = 2_500n;
+const MAX_OTHER_CURVES = 80;
+const VERIFY_CONCURRENCY = 8;
 const RPC_TIMEOUT_MS = 8_000;
-const SCAN_BUDGET_MS = 12_000;
+const LOG_SCAN_BUDGET_MS = 5_500;
+const TOTAL_SCAN_BUDGET_MS = 18_000;
+const TIP_OVERLAP_BLOCKS = 64n;
 
 interface CachedResponse {
   fetchedAt: number;
@@ -51,10 +57,16 @@ interface ParsedCandidate {
   blockNumber: number;
   creator?: string;
   configId?: string;
+  metadataURI?: string;
 }
 
+// Module-level incremental warm cache (preserves older verified curves across refreshes)
+const cachedMap = new Map<string, DiscoveredLaunch>();
+const knownCandidates = new Map<string, ParsedCandidate>();
 let cachedPayload: CachedResponse | null = null;
 let cachedAt = 0;
+let lastTipBlock: bigint | null = null;
+let deepestScannedBlock: bigint | null = null;
 let inFlightRefresh: Promise<CachedResponse> | null = null;
 
 function toHexBlock(n: bigint): `0x${string}` {
@@ -91,13 +103,31 @@ function parseLaunchCreatedLog(log: RawLog, factoryLower: string): ParsedCandida
     }
   }
 
+  const metadataURI = data.startsWith('0x') ? decodeAbiStringFromData(data, 3) : undefined;
   const bn = log.blockNumber ? Number.parseInt(log.blockNumber, 16) : 0;
   return {
     addr: curveAddr,
     blockNumber: Number.isFinite(bn) ? bn : 0,
     creator,
     configId,
+    metadataURI,
   };
+}
+
+function mergeCandidate(cand: ParsedCandidate): void {
+  const key = cand.addr.toLowerCase();
+  const prev = knownCandidates.get(key);
+  if (!prev) {
+    knownCandidates.set(key, cand);
+    return;
+  }
+  knownCandidates.set(key, {
+    addr: prev.addr,
+    blockNumber: Math.max(prev.blockNumber, cand.blockNumber),
+    creator: cand.creator ?? prev.creator,
+    configId: cand.configId !== undefined ? cand.configId : prev.configId,
+    metadataURI: cand.metadataURI ?? prev.metadataURI,
+  });
 }
 
 async function rpcPost<T>(method: string, params: unknown[], rpcUrl: string): Promise<T> {
@@ -164,56 +194,113 @@ async function batchEthCalls(
   }
 }
 
-async function fetchLogsChunk(
+async function fetchLogsAdaptive(
   fromBlock: bigint,
   toBlock: bigint,
   rpcUrl: string,
-): Promise<RawLog[]> {
-  try {
+  deadlineMs: number,
+): Promise<{ logs: RawLog[]; reachedFrom: bigint; completed: boolean }> {
+  const queryRange = async (from: bigint, to: bigint): Promise<RawLog[]> => {
     const logs = await rpcPost<RawLog[]>(
       'eth_getLogs',
       [
         {
           address: LAUNCH_FACTORY_ADDRESS,
           topics: [LAUNCH_CREATED_TOPIC0],
-          fromBlock: toHexBlock(fromBlock),
-          toBlock: toHexBlock(toBlock),
+          fromBlock: toHexBlock(from),
+          toBlock: toHexBlock(to),
         },
       ],
       rpcUrl,
     );
     return Array.isArray(logs) ? logs : [];
+  };
+
+  try {
+    const logs = await queryRange(fromBlock, toBlock);
+    return { logs, reachedFrom: fromBlock, completed: true };
   } catch {
+    const span = toBlock - fromBlock + 1n;
+    const step = span > MID_FALLBACK_CHUNK ? MID_FALLBACK_CHUNK : MIN_FALLBACK_CHUNK;
     const out: RawLog[] = [];
     let cursor = toBlock;
-    while (cursor >= fromBlock) {
-      const subFrom = cursor >= FALLBACK_CHUNK ? cursor - FALLBACK_CHUNK + 1n : 0n;
+    let reachedFrom = toBlock;
+
+    while (cursor >= fromBlock && Date.now() < deadlineMs) {
+      const subFrom = cursor >= step ? cursor - step + 1n : 0n;
       const bounded = subFrom < fromBlock ? fromBlock : subFrom;
       try {
-        const sub = await rpcPost<RawLog[]>(
-          'eth_getLogs',
-          [
-            {
-              address: LAUNCH_FACTORY_ADDRESS,
-              topics: [LAUNCH_CREATED_TOPIC0],
-              fromBlock: toHexBlock(bounded),
-              toBlock: toHexBlock(cursor),
-            },
-          ],
-          rpcUrl,
-        );
-        if (Array.isArray(sub)) out.push(...sub);
+        const sub = await queryRange(bounded, cursor);
+        out.push(...sub);
+        reachedFrom = bounded;
       } catch {
-        // skip failing sub-chunk cleanly
+        if (step > MIN_FALLBACK_CHUNK) {
+          let innerCursor = cursor;
+          while (innerCursor >= bounded && Date.now() < deadlineMs) {
+            const innerFrom =
+              innerCursor >= MIN_FALLBACK_CHUNK
+                ? innerCursor - MIN_FALLBACK_CHUNK + 1n
+                : 0n;
+            const innerBounded = innerFrom < bounded ? bounded : innerFrom;
+            try {
+              const innerLogs = await queryRange(innerBounded, innerCursor);
+              out.push(...innerLogs);
+              reachedFrom = innerBounded;
+            } catch {
+              // Skip failing sub-range cleanly so remaining blocks still scan
+            }
+            if (innerBounded === 0n) break;
+            innerCursor = innerBounded - 1n;
+          }
+        }
       }
       if (bounded === 0n) break;
       cursor = bounded - 1n;
     }
-    return out;
+
+    return {
+      logs: out,
+      reachedFrom,
+      completed: reachedFrom <= fromBlock,
+    };
   }
 }
 
-async function verifyCurve(cand: ParsedCandidate, rpcUrl: string): Promise<DiscoveredLaunch | null> {
+async function scanBlockRangeLogs(
+  fromBlock: bigint,
+  toBlock: bigint,
+  rpcUrl: string,
+  factoryLower: string,
+  deadlineMs: number,
+): Promise<{ deepest: bigint; added: number }> {
+  let cursor = toBlock;
+  let deepest = toBlock;
+  let added = 0;
+
+  while (cursor >= fromBlock && Date.now() < deadlineMs) {
+    const chunkFrom = cursor >= PRIMARY_CHUNK ? cursor - PRIMARY_CHUNK + 1n : 0n;
+    const bounded = chunkFrom < fromBlock ? fromBlock : chunkFrom;
+    const result = await fetchLogsAdaptive(bounded, cursor, rpcUrl, deadlineMs);
+    for (const log of result.logs) {
+      const parsed = parseLaunchCreatedLog(log, factoryLower);
+      if (!parsed) continue;
+      mergeCandidate(parsed);
+      added += 1;
+    }
+    if (result.reachedFrom < deepest) {
+      deepest = result.reachedFrom;
+    }
+    if (!result.completed || bounded === 0n) break;
+    cursor = bounded - 1n;
+  }
+
+  return { deepest, added };
+}
+
+async function verifyCurve(
+  cand: ParsedCandidate,
+  rpcUrl: string,
+): Promise<DiscoveredLaunch | null> {
   const curveRes = await batchEthCalls(
     [
       { to: cand.addr, data: encodeCurveRead('status') },
@@ -236,22 +323,40 @@ async function verifyCurve(cand: ParsedCandidate, rpcUrl: string): Promise<Disco
   const quoteResHex = curveRes[2] ?? ('0x0' as `0x${string}`);
   const migQuoteHex = curveRes[3] ?? ('0x0' as `0x${string}`);
 
-  const metaRes = await batchEthCalls(
-    [
-      { to: tokenAddress, data: encodeSymbol() },
-      { to: tokenAddress, data: encodeName() },
-      { to: tokenAddress, data: encodeDecimals() },
-    ],
-    rpcUrl,
-  );
-  const symHex = metaRes[0] ?? ('0x' as `0x${string}`);
-  const nameHex = metaRes[1] ?? ('0x' as `0x${string}`);
-  const decHex = metaRes[2] ?? ('0x' as `0x${string}`);
+  // Reuse cached ERC-20 metadata when already known to save RPC round-trips
+  const prev = cachedMap.get(cand.addr.toLowerCase());
+  let symbol = prev?.symbol ?? '';
+  let name = prev?.name ?? '';
+  let baseDecimals = prev?.baseDecimals ?? 9;
 
-  const decRaw = Number(decodeUint256(decHex));
-  const baseDecimals = Number.isInteger(decRaw) && decRaw >= 0 && decRaw <= 18 ? decRaw : 9;
-  const symbol = decodeAbiString(symHex) || 'TOKEN';
-  const name = decodeAbiString(nameHex) || symbol;
+  if (!prev || !symbol || !name) {
+    const metaRes = await batchEthCalls(
+      [
+        { to: tokenAddress, data: encodeSymbol() },
+        { to: tokenAddress, data: encodeName() },
+        { to: tokenAddress, data: encodeDecimals() },
+      ],
+      rpcUrl,
+    );
+    const symHex = metaRes[0] ?? ('0x' as `0x${string}`);
+    const nameHex = metaRes[1] ?? ('0x' as `0x${string}`);
+    const decHex = metaRes[2] ?? ('0x' as `0x${string}`);
+
+    const decRaw = Number(decodeUint256(decHex));
+    baseDecimals = Number.isInteger(decRaw) && decRaw >= 0 && decRaw <= 18 ? decRaw : 9;
+    symbol = decodeAbiString(symHex) || 'TOKEN';
+    name = decodeAbiString(nameHex) || symbol;
+  }
+
+  const creator = cand.creator ?? prev?.creator;
+  const configId = cand.configId !== undefined ? cand.configId : prev?.configId;
+  const metadataURI = cand.metadataURI ?? prev?.metadataURI;
+  const blockNumber = Math.max(cand.blockNumber, prev?.blockNumber ?? 0);
+
+  let imageUrl = prev?.imageUrl;
+  if (!imageUrl && metadataURI) {
+    imageUrl = await resolveImageUrlFromMetadataUri(metadataURI, 2_500);
+  }
 
   return {
     curveAddress: cand.addr,
@@ -262,15 +367,19 @@ async function verifyCurve(cand: ParsedCandidate, rpcUrl: string): Promise<Disco
     baseDecimals,
     quoteReserve: decodeUint256(quoteResHex).toString(),
     migrationQuoteThreshold: decodeUint256(migQuoteHex).toString(),
-    blockNumber: cand.blockNumber,
-    ...(cand.creator ? { creator: cand.creator } : {}),
-    ...(cand.configId !== undefined ? { configId: cand.configId } : {}),
+    blockNumber,
+    ...(creator ? { creator } : {}),
+    ...(configId !== undefined ? { configId } : {}),
+    ...(metadataURI ? { metadataURI } : {}),
+    ...(imageUrl ? { imageUrl } : {}),
   };
 }
 
 async function scanLaunchesServer(): Promise<CachedResponse> {
   const rpcUrl = process.env.NEXT_PUBLIC_GIWA_SEPOLIA_RPC_URL || GIWA_SEPOLIA_RPC_URL;
   const startedAt = Date.now();
+  const logDeadline = startedAt + LOG_SCAN_BUDGET_MS;
+  const totalDeadline = startedAt + TOTAL_SCAN_BUDGET_MS;
 
   const latestHex = await rpcPost<string>('eth_blockNumber', [], rpcUrl);
   if (!latestHex || !/^0x[0-9a-fA-F]+$/.test(latestHex)) {
@@ -280,52 +389,97 @@ async function scanLaunchesServer(): Promise<CachedResponse> {
   const floorBlock = latestBlock > SCAN_BLOCKS ? latestBlock - SCAN_BLOCKS : 0n;
   const factoryLower = LAUNCH_FACTORY_ADDRESS.toLowerCase();
 
-  // Collect all LaunchCreated candidates across the window (prioritizing Liberty configId === 288)
-  const candMap = new Map<string, ParsedCandidate>();
-  let cursor = latestBlock;
-  while (cursor >= floorBlock && Date.now() - startedAt < SCAN_BUDGET_MS / 2) {
-    const chunkFrom = cursor >= PRIMARY_CHUNK ? cursor - PRIMARY_CHUNK + 1n : 0n;
-    const bounded = chunkFrom < floorBlock ? floorBlock : chunkFrom;
-    const logs = await fetchLogsChunk(bounded, cursor, rpcUrl);
-    for (const log of logs) {
-      const parsed = parseLaunchCreatedLog(log, factoryLower);
-      if (!parsed) continue;
-      const key = parsed.addr.toLowerCase();
-      const prev = candMap.get(key);
-      if (!prev || parsed.blockNumber > prev.blockNumber) {
-        candMap.set(key, parsed);
+  // Step 1: Log discovery first (new tip blocks + historical backfill down to floorBlock)
+  if (lastTipBlock === null || deepestScannedBlock === null) {
+    const res = await scanBlockRangeLogs(floorBlock, latestBlock, rpcUrl, factoryLower, logDeadline);
+    lastTipBlock = latestBlock;
+    deepestScannedBlock = res.deepest;
+  } else {
+    // 1a. Always pick up newly mined blocks since last refresh (with small overlap for safety)
+    const tipFrom = lastTipBlock > TIP_OVERLAP_BLOCKS ? lastTipBlock - TIP_OVERLAP_BLOCKS : 0n;
+    if (latestBlock >= tipFrom) {
+      await scanBlockRangeLogs(tipFrom, latestBlock, rpcUrl, factoryLower, logDeadline);
+      lastTipBlock = latestBlock;
+    }
+    // 1b. Continue backfilling deeper into the 400k-block range if not fully covered yet
+    if (deepestScannedBlock > floorBlock && Date.now() < logDeadline) {
+      const backfillTo = deepestScannedBlock > 0n ? deepestScannedBlock - 1n : 0n;
+      const res = await scanBlockRangeLogs(
+        floorBlock,
+        backfillTo,
+        rpcUrl,
+        factoryLower,
+        logDeadline,
+      );
+      if (res.deepest < deepestScannedBlock) {
+        deepestScannedBlock = res.deepest;
       }
     }
-    if (bounded === 0n) break;
-    cursor = bounded - 1n;
   }
 
-  const ordered = Array.from(candMap.values())
-    .sort((a, b) => {
-      const aLib = a.configId === LIBERTY_CONFIG_ID ? 1 : 0;
-      const bLib = b.configId === LIBERTY_CONFIG_ID ? 1 : 0;
-      if (bLib !== aLib) return bLib - aLib;
-      return b.blockNumber - a.blockNumber;
-    })
-    .slice(0, MAX_CURVES);
+  // Partition candidates: 100% of Liberty (configId === 288) FIRST, then recent Ammora curves
+  const libertyCandidates: ParsedCandidate[] = [];
+  const otherCandidates: ParsedCandidate[] = [];
+  for (const cand of knownCandidates.values()) {
+    if (cand.configId === LIBERTY_CONFIG_ID) {
+      libertyCandidates.push(cand);
+    } else {
+      otherCandidates.push(cand);
+    }
+  }
 
-  const verified: DiscoveredLaunch[] = [];
-  for (let i = 0; i < ordered.length && Date.now() - startedAt < SCAN_BUDGET_MS; i += VERIFY_CONCURRENCY) {
-    const batch = ordered.slice(i, i + VERIFY_CONCURRENCY);
+  libertyCandidates.sort((a, b) => b.blockNumber - a.blockNumber);
+  otherCandidates.sort((a, b) => b.blockNumber - a.blockNumber);
+
+  // Step 2: Verify metadata/live reserves for 100% of discovered Liberty curves FIRST
+  for (
+    let i = 0;
+    i < libertyCandidates.length && Date.now() < totalDeadline;
+    i += VERIFY_CONCURRENCY
+  ) {
+    const batch = libertyCandidates.slice(i, i + VERIFY_CONCURRENCY);
     const settled = await Promise.allSettled(batch.map((c) => verifyCurve(c, rpcUrl)));
     for (const res of settled) {
       if (res.status === 'fulfilled' && res.value) {
-        verified.push(res.value);
+        cachedMap.set(res.value.curveAddress.toLowerCase(), res.value);
       }
     }
   }
 
-  verified.sort((a, b) => b.blockNumber - a.blockNumber);
-  const libertyCount = verified.filter((l) => l.configId === LIBERTY_CONFIG_ID).length;
+  // Step 3: Verify metadata for up to MAX_OTHER_CURVES most recent other Ammora curves
+  const selectedOthers = otherCandidates.slice(0, MAX_OTHER_CURVES);
+  for (
+    let i = 0;
+    i < selectedOthers.length && Date.now() < totalDeadline;
+    i += VERIFY_CONCURRENCY
+  ) {
+    const batch = selectedOthers.slice(i, i + VERIFY_CONCURRENCY);
+    const settled = await Promise.allSettled(batch.map((c) => verifyCurve(c, rpcUrl)));
+    for (const res of settled) {
+      if (res.status === 'fulfilled' && res.value) {
+        cachedMap.set(res.value.curveAddress.toLowerCase(), res.value);
+      }
+    }
+  }
+
+  // Return all Liberty curves plus the top MAX_OTHER_CURVES most recent Ammora curves from warm cache
+  const allVerified = Array.from(cachedMap.values());
+  const libertyVerified = allVerified
+    .filter((l) => l.configId === LIBERTY_CONFIG_ID)
+    .sort((a, b) => b.blockNumber - a.blockNumber);
+  const otherVerified = allVerified
+    .filter((l) => l.configId !== LIBERTY_CONFIG_ID)
+    .sort((a, b) => b.blockNumber - a.blockNumber)
+    .slice(0, MAX_OTHER_CURVES);
+
+  const merged = [...libertyVerified, ...otherVerified].sort(
+    (a, b) => b.blockNumber - a.blockNumber,
+  );
+
   return {
     fetchedAt: Date.now(),
-    launches: verified,
-    libertyCount,
+    launches: merged,
+    libertyCount: libertyVerified.length,
   };
 }
 

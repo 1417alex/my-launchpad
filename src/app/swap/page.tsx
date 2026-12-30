@@ -126,8 +126,10 @@ function SwapContent() {
                 <div className="flex min-w-0 items-center gap-3">
                   <TokenAvatar
                     symbol={activeLaunch.symbol}
+                    name={activeLaunch.name}
                     seed={activeLaunch.curveAddress}
                     status={activeLaunch.status}
+                    imageUrl={activeLaunch.imageUrl}
                     size="md"
                   />
                   <div className="min-w-0">
@@ -243,8 +245,10 @@ function SwapContent() {
                       <div className="flex min-w-0 items-center gap-2.5">
                         <TokenAvatar
                           symbol={item.symbol}
+                          name={item.name}
                           seed={item.curveAddress}
                           status={item.status}
+                          imageUrl={item.imageUrl}
                           size="sm"
                         />
                         <div className="min-w-0">

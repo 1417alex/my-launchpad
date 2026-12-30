@@ -51,6 +51,7 @@ interface TokenPageMeta {
   status: number;
   quoteReserve: bigint;
   migrationQuoteThreshold: bigint;
+  imageUrl?: string;
 }
 
 function safeBigInt(val: string | undefined): bigint {
@@ -81,6 +82,7 @@ function findCachedMeta(inputAddr: string): TokenPageMeta | null {
       status: disc.status,
       quoteReserve: safeBigInt(disc.quoteReserve),
       migrationQuoteThreshold: safeBigInt(disc.migrationQuoteThreshold),
+      ...(disc.imageUrl ? { imageUrl: disc.imageUrl } : {}),
     };
   }
   const saved = readSavedCurves().find(
@@ -280,6 +282,7 @@ export default function TokenDetailPage() {
         status,
         quoteReserve: decodeUint256(quoteResHex),
         migrationQuoteThreshold: decodeUint256(migQuoteHex),
+        ...(cached?.imageUrl ? { imageUrl: cached.imageUrl } : {}),
       });
     } catch (err) {
       if (!hadCache) {
@@ -409,7 +412,7 @@ export default function TokenDetailPage() {
           >
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="flex min-w-0 items-center gap-3.5">
-                <TokenAvatar symbol={meta.symbol} seed={meta.curveAddress} status={meta.status} size="lg" />
+                <TokenAvatar symbol={meta.symbol} name={meta.name} seed={meta.curveAddress} status={meta.status} imageUrl={meta.imageUrl} size="lg" />
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <h1 dir="ltr" className="token-card-title truncate text-xl font-bold sm:text-2xl">

@@ -6,8 +6,7 @@
  *   Pulse, Leaderboard, Swap, and Liquidity (zero duplicate RPC scans).
  * - Always queries GIWA Sepolia public RPC (`preferPublicRpc = true`) so a connected wallet
  *   on another network (e.g., Ethereum Mainnet) can never return empty `0x` curve reads.
- * - Progressive backward scan windows (5k -> 10k -> 20k -> 50k blocks) with 5,000-block primary
- *   chunks (2,000-block fallback) and immediate streaming updates as each curve verifies.
+ * - Hydrates instantly from /api/launches Edge cache with smooth browser eth_getLogs fallback.
  * - Never swallows total RPC failure or poisons cache with empty `[]` when chunks fail.
  */
 
@@ -26,6 +25,7 @@ import {
 } from '@/lib/ammora-onchain-encoder';
 import { BRAND_CONFIG } from '@/config/brand';
 import { AMMORA_DEPLOYMENT_PROFILE } from '@/config/chain';
+import { decodeAbiStringFromData, resolveImageUrlFromMetadataUri } from '@/lib/token-metadata';
 
 export const GIWA_LAUNCH_FACTORY_ADDRESS =
   '0x35353a2Dab7426EcCAe6f5FB267702a542ab68fA' as `0x${string}`;
@@ -38,10 +38,13 @@ const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
  */
 const LAUNCH_CREATED_TOPIC0 =
   '0x0d8c51804d67b6aa256e855176d3b6f5d0cc3657138b63947cc9eb5a1908d00a';
-// Bumped to v2 so old cached items without on-chain creator/configId are refreshed automatically.
-const CACHE_STORAGE_KEY = 'my_launchpad_discovered_launches_cache_v2';
+// Bumped to v3 so old cached items without metadataURI/imageUrl are refreshed automatically.
+const CACHE_STORAGE_KEY = 'my_launchpad_discovered_launches_cache_v3';
 const CACHE_TTL_MS = 300_000; // 5 minutes
 const DEFAULT_SCAN_BLOCKS = 25_000n;
+const CREATOR_SCAN_BLOCKS = 500_000n; // ~6 days on 1s GIWA Sepolia blocks
+const CREATOR_CHUNK_SIZE = 50_000n;
+const MID_FALLBACK_CHUNK_SIZE = 10_000n;
 const PRIMARY_CHUNK_SIZE = 10_000n;
 const FALLBACK_CHUNK_SIZE = 2_500n;
 const MAX_DISCOVERED_CURVES = 100;
@@ -61,6 +64,10 @@ export interface DiscoveredLaunch {
   creator?: string;
   /** Optional on-chain Ammora configId string (populated only when verified from ABI/receipt). */
   configId?: string;
+  /** Optional raw metadataURI decoded from LaunchCreated event data word 3. */
+  metadataURI?: string;
+  /** Optional resolved token image URL extracted from metadataURI. */
+  imageUrl?: string;
 }
 
 export interface DiscoverySnapshot {
@@ -141,6 +148,7 @@ interface ParsedCandidate {
   blockNumber: number;
   creator?: string;
   configId?: string;
+  metadataURI?: string;
 }
 
 function topicToAddress(topic: string | undefined): `0x${string}` | null {
@@ -173,12 +181,14 @@ function parseLaunchCreatedLog(log: RawLog, factoryLower: string): ParsedCandida
     }
   }
 
+  const metadataURI = data.startsWith('0x') ? decodeAbiStringFromData(data, 3) : undefined;
   const blockNumber = log.blockNumber ? Number.parseInt(log.blockNumber, 16) : 0;
   return {
     addr: curveAddr,
     blockNumber: Number.isFinite(blockNumber) ? blockNumber : 0,
     creator,
     configId,
+    metadataURI,
   };
 }
 
@@ -343,6 +353,9 @@ async function verifyCandidateCurve(
   const baseDecimals = Number.isInteger(decRaw) && decRaw >= 0 && decRaw <= 18 ? decRaw : 9;
   const symbol = decodeAbiString(symHex) || 'TOKEN';
   const name = decodeAbiString(nameHex) || symbol;
+  const imageUrl = cand.metadataURI
+    ? await resolveImageUrlFromMetadataUri(cand.metadataURI, 2_500)
+    : undefined;
 
   return {
     curveAddress: cand.addr,
@@ -356,6 +369,8 @@ async function verifyCandidateCurve(
     blockNumber: cand.blockNumber,
     ...(cand.creator ? { creator: cand.creator } : {}),
     ...(cand.configId !== undefined ? { configId: cand.configId } : {}),
+    ...(cand.metadataURI ? { metadataURI: cand.metadataURI } : {}),
+    ...(imageUrl ? { imageUrl } : {}),
   };
 }
 
@@ -381,7 +396,8 @@ async function fetchLogsForRange(
     return { logs: Array.isArray(logs) ? logs : [], okCount: 1, errCount: 0, lastError: null };
   } catch (err) {
     const primaryMsg = err instanceof Error ? err.message : 'eth_getLogs failed';
-    // Fallback to smaller 2,500-block chunks if primary range failed or timed out
+    const span = toBlock - fromBlock + 1n;
+    const step = span > MID_FALLBACK_CHUNK_SIZE ? MID_FALLBACK_CHUNK_SIZE : FALLBACK_CHUNK_SIZE;
     const subLogsAll: RawLog[] = [];
     let okCount = 0;
     let errCount = 0;
@@ -389,7 +405,7 @@ async function fetchLogsForRange(
     let subCursor = toBlock;
 
     while (subCursor >= fromBlock) {
-      const subFrom = subCursor >= FALLBACK_CHUNK_SIZE ? subCursor - FALLBACK_CHUNK_SIZE + 1n : 0n;
+      const subFrom = subCursor >= step ? subCursor - step + 1n : 0n;
       const boundedSubFrom = subFrom < fromBlock ? fromBlock : subFrom;
       try {
         const subLogs = await queuedRpcPost<RawLog[]>(
@@ -409,8 +425,42 @@ async function fetchLogsForRange(
         }
         okCount += 1;
       } catch (subErr) {
-        errCount += 1;
-        lastError = subErr instanceof Error ? subErr.message : primaryMsg;
+        if (step > FALLBACK_CHUNK_SIZE) {
+          let innerCursor = subCursor;
+          while (innerCursor >= boundedSubFrom) {
+            const innerFrom =
+              innerCursor >= FALLBACK_CHUNK_SIZE
+                ? innerCursor - FALLBACK_CHUNK_SIZE + 1n
+                : 0n;
+            const innerBounded = innerFrom < boundedSubFrom ? boundedSubFrom : innerFrom;
+            try {
+              const innerLogs = await queuedRpcPost<RawLog[]>(
+                'eth_getLogs',
+                [
+                  {
+                    address: GIWA_LAUNCH_FACTORY_ADDRESS,
+                    topics,
+                    fromBlock: toHexBlock(innerBounded),
+                    toBlock: toHexBlock(innerCursor),
+                  },
+                ],
+                rpcUrl,
+              );
+              if (Array.isArray(innerLogs)) {
+                subLogsAll.push(...innerLogs);
+              }
+              okCount += 1;
+            } catch (innerErr) {
+              errCount += 1;
+              lastError = innerErr instanceof Error ? innerErr.message : primaryMsg;
+            }
+            if (innerBounded === 0n) break;
+            innerCursor = innerBounded - 1n;
+          }
+        } else {
+          errCount += 1;
+          lastError = subErr instanceof Error ? subErr.message : primaryMsg;
+        }
       }
       if (boundedSubFrom === 0n) break;
       subCursor = boundedSubFrom - 1n;
@@ -418,6 +468,41 @@ async function fetchLogsForRange(
 
     return { logs: subLogsAll, okCount, errCount, lastError };
   }
+}
+
+async function fetchLogsChunked(
+  fromBlock: bigint,
+  toBlock: bigint,
+  rpcUrl: string,
+  topics: ReadonlyArray<string | null>,
+  chunkSize: bigint = CREATOR_CHUNK_SIZE,
+): Promise<RawLog[]> {
+  const allLogs: RawLog[] = [];
+  let cursor = toBlock;
+  let consecutiveFailures = 0;
+
+  while (cursor >= fromBlock && consecutiveFailures < MAX_CONSECUTIVE_CHUNK_FAILURES) {
+    const chunkFrom = cursor >= chunkSize ? cursor - chunkSize + 1n : 0n;
+    const boundedFrom = chunkFrom < fromBlock ? fromBlock : chunkFrom;
+    const { logs, okCount, errCount } = await fetchLogsForRange(
+      boundedFrom,
+      cursor,
+      rpcUrl,
+      topics,
+    );
+    if (logs.length > 0) {
+      allLogs.push(...logs);
+    }
+    if (okCount === 0 && errCount > 0) {
+      consecutiveFailures += 1;
+    } else {
+      consecutiveFailures = 0;
+    }
+    if (boundedFrom === 0n) break;
+    cursor = boundedFrom - 1n;
+  }
+
+  return allLogs;
 }
 
 async function fetchServerCachedLaunches(): Promise<{ fetchedAt: number; launches: DiscoveredLaunch[] } | null> {
@@ -487,6 +572,8 @@ async function runDiscoveryScan(scanBlocks: bigint, rpcUrl: string): Promise<Dis
         blockNumber: Math.max(prev.blockNumber, entry.blockNumber),
         ...(entry.creator ? {} : prev.creator ? { creator: prev.creator } : {}),
         ...(entry.configId !== undefined ? {} : prev.configId !== undefined ? { configId: prev.configId } : {}),
+        ...(entry.metadataURI ? {} : prev.metadataURI ? { metadataURI: prev.metadataURI } : {}),
+        ...(entry.imageUrl ? {} : prev.imageUrl ? { imageUrl: prev.imageUrl } : {}),
       };
     }
     discoveredMap.set(key, entry);
@@ -703,6 +790,8 @@ function mergeLaunchesIntoSnapshot(incoming: ReadonlyArray<DiscoveredLaunch>): v
         blockNumber: Math.max(prev.blockNumber, entry.blockNumber),
         ...(entry.creator ? {} : prev.creator ? { creator: prev.creator } : {}),
         ...(entry.configId !== undefined ? {} : prev.configId !== undefined ? { configId: prev.configId } : {}),
+        ...(entry.metadataURI ? {} : prev.metadataURI ? { metadataURI: prev.metadataURI } : {}),
+        ...(entry.imageUrl ? {} : prev.imageUrl ? { imageUrl: prev.imageUrl } : {}),
       });
     } else {
       map.set(key, entry);
@@ -738,6 +827,9 @@ async function verifyCurvePriority(
   const baseDecimals = Number.isInteger(decRaw) && decRaw >= 0 && decRaw <= 18 ? decRaw : 9;
   const symbol = (symHex ? decodeAbiString(symHex) : '') || 'TOKEN';
   const name = (nameHex ? decodeAbiString(nameHex) : '') || symbol;
+  const imageUrl = cand.metadataURI
+    ? await resolveImageUrlFromMetadataUri(cand.metadataURI, 2_500)
+    : undefined;
 
   return {
     curveAddress: cand.addr,
@@ -751,12 +843,46 @@ async function verifyCurvePriority(
     blockNumber: cand.blockNumber,
     ...(cand.creator ? { creator: cand.creator } : {}),
     ...(cand.configId !== undefined ? { configId: cand.configId } : {}),
+    ...(cand.metadataURI ? { metadataURI: cand.metadataURI } : {}),
+    ...(imageUrl ? { imageUrl } : {}),
   };
 }
 
 /**
+ * Best-effort lookup of a curve's LaunchCreated log by indexed topics[2] = curveAddress
+ * so directly searched curves receive verified on-chain creator, configId, and blockNumber.
+ */
+async function fetchCurveLaunchMetadata(
+  curveAddress: string,
+  rpcUrl: string,
+): Promise<ParsedCandidate | null> {
+  try {
+    const latestHex = await queuedRpcPost<string>('eth_blockNumber', [], rpcUrl);
+    if (!latestHex || !/^0x[0-9a-fA-F]+$/.test(latestHex)) return null;
+    const latestBlock = BigInt(latestHex);
+    const fromBlock = latestBlock > CREATOR_SCAN_BLOCKS ? latestBlock - CREATOR_SCAN_BLOCKS : 0n;
+    const logs = await fetchLogsChunked(
+      fromBlock,
+      latestBlock,
+      rpcUrl,
+      [LAUNCH_CREATED_TOPIC0, null, padTopicAddress(curveAddress)],
+      CREATOR_CHUNK_SIZE,
+    );
+    const factoryLower = GIWA_LAUNCH_FACTORY_ADDRESS.toLowerCase();
+    for (const log of logs) {
+      const parsed = parseLaunchCreatedLog(log, factoryLower);
+      if (parsed) return parsed;
+    }
+  } catch {
+    // best-effort enrichment only
+  }
+  return null;
+}
+
+/**
  * Fast direct lookup for a pasted 0x address using priorityEthCall (bypasses FIFO queue).
- * 1) Tries the address directly as an ALCSegmentedPoolV4 bonding curve.
+ * 1) Tries the address directly as an ALCSegmentedPoolV4 bonding curve and best-effort
+ *    enriches creator/configId via LaunchCreated topics[2] = curveAddress.
  * 2) Otherwise queries LaunchCreated logs with indexed topics[1] = token address.
  */
 export async function lookupLaunchByAddress(
@@ -772,25 +898,63 @@ export async function lookupLaunchByAddress(
   const existing = currentSnapshot.launches.find(
     (l) => l.curveAddress.toLowerCase() === lower || l.tokenAddress.toLowerCase() === lower,
   );
-  if (existing) return existing;
+  if (existing) {
+    if (!existing.creator || existing.configId === undefined || !existing.imageUrl) {
+      const meta = await fetchCurveLaunchMetadata(existing.curveAddress, rpcUrl);
+      if (meta) {
+        const metaUri = meta.metadataURI ?? existing.metadataURI;
+        const resolvedImg = existing.imageUrl ?? (metaUri ? await resolveImageUrlFromMetadataUri(metaUri, 2_500) : undefined);
+        const enriched: DiscoveredLaunch = {
+          ...existing,
+          blockNumber: Math.max(existing.blockNumber, meta.blockNumber),
+          ...(meta.creator ? { creator: meta.creator } : {}),
+          ...(meta.configId !== undefined ? { configId: meta.configId } : {}),
+          ...(metaUri ? { metadataURI: metaUri } : {}),
+          ...(resolvedImg ? { imageUrl: resolvedImg } : {}),
+        };
+        mergeLaunchesIntoSnapshot([enriched]);
+        return enriched;
+      }
+    }
+    return existing;
+  }
 
   // 1. Direct curve check (fastest: ~0.3-0.8s via priorityEthCall)
   const direct = await verifyCurvePriority({ addr, blockNumber: 0 }, rpcUrl);
   if (direct) {
-    mergeLaunchesIntoSnapshot([direct]);
-    return direct;
+    // Best-effort attach real creator/configId/metadataURI/imageUrl/blockNumber from LaunchCreated log
+    const meta = await fetchCurveLaunchMetadata(addr, rpcUrl);
+    let enriched: DiscoveredLaunch = direct;
+    if (meta) {
+      const resolvedImg = meta.metadataURI
+        ? await resolveImageUrlFromMetadataUri(meta.metadataURI, 2_500)
+        : undefined;
+      enriched = {
+        ...direct,
+        blockNumber: Math.max(direct.blockNumber, meta.blockNumber),
+        ...(meta.creator ? { creator: meta.creator } : {}),
+        ...(meta.configId !== undefined ? { configId: meta.configId } : {}),
+        ...(meta.metadataURI ? { metadataURI: meta.metadataURI } : {}),
+        ...(resolvedImg ? { imageUrl: resolvedImg } : {}),
+      };
+    }
+    mergeLaunchesIntoSnapshot([enriched]);
+    return enriched;
   }
 
-  // 2. Token address lookup via indexed topics[1] in LaunchCreated (last 50,000 blocks)
+  // 2. Token address lookup via indexed topics[1] in LaunchCreated (last 500,000 blocks)
   try {
     const latestHex = await queuedRpcPost<string>('eth_blockNumber', [], rpcUrl);
     if (!latestHex || !/^0x[0-9a-fA-F]+$/.test(latestHex)) return null;
     const latestBlock = BigInt(latestHex);
-    const fromBlock = latestBlock > 50_000n ? latestBlock - 50_000n : 0n;
-    const { logs } = await fetchLogsForRange(fromBlock, latestBlock, rpcUrl, [
-      LAUNCH_CREATED_TOPIC0,
-      padTopicAddress(cleaned),
-    ]);
+    const fromBlock = latestBlock > CREATOR_SCAN_BLOCKS ? latestBlock - CREATOR_SCAN_BLOCKS : 0n;
+    const logs = await fetchLogsChunked(
+      fromBlock,
+      latestBlock,
+      rpcUrl,
+      [LAUNCH_CREATED_TOPIC0, padTopicAddress(cleaned)],
+      CREATOR_CHUNK_SIZE,
+    );
     const factoryLower = GIWA_LAUNCH_FACTORY_ADDRESS.toLowerCase();
     for (const log of logs) {
       const parsed = parseLaunchCreatedLog(log, factoryLower);
@@ -809,6 +973,7 @@ export async function lookupLaunchByAddress(
 
 /**
  * Instant dedicated query for a connected wallet's created tokens using indexed topics[3] = creator.
+ * Scans 500,000 blocks (~6 days on 1s GIWA Sepolia blocks) with adaptive chunk fallback.
  */
 export async function discoverByCreator(
   creatorAddress: string,
@@ -817,18 +982,19 @@ export async function discoverByCreator(
   const cleaned = creatorAddress.trim();
   if (!/^0x[0-9a-fA-F]{40}$/.test(cleaned)) return [];
   const rpcUrl = options?.rpcUrl ?? GIWA_SEPOLIA_RPC_URL;
-  const scanBlocks = options?.scanBlocks ?? 50_000n;
+  const scanBlocks = options?.scanBlocks ?? CREATOR_SCAN_BLOCKS;
   try {
     const latestHex = await queuedRpcPost<string>('eth_blockNumber', [], rpcUrl);
     if (!latestHex || !/^0x[0-9a-fA-F]+$/.test(latestHex)) return [];
     const latestBlock = BigInt(latestHex);
     const fromBlock = latestBlock > scanBlocks ? latestBlock - scanBlocks : 0n;
-    const { logs } = await fetchLogsForRange(fromBlock, latestBlock, rpcUrl, [
-      LAUNCH_CREATED_TOPIC0,
-      null,
-      null,
-      padTopicAddress(cleaned),
-    ]);
+    const logs = await fetchLogsChunked(
+      fromBlock,
+      latestBlock,
+      rpcUrl,
+      [LAUNCH_CREATED_TOPIC0, null, null, padTopicAddress(cleaned)],
+      CREATOR_CHUNK_SIZE,
+    );
     const factoryLower = GIWA_LAUNCH_FACTORY_ADDRESS.toLowerCase();
     const candidates: ParsedCandidate[] = [];
     const seen = new Set<string>();
