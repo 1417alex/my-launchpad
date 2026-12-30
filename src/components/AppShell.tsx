@@ -5,15 +5,20 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   ArrowLeftRight,
+  AtSign,
+  Blocks,
   BookOpen,
   Coins,
   Compass,
   Droplets,
   ExternalLink,
+  FileText,
   Globe,
   Layers,
+  MessageSquare,
   Moon,
   PlusCircle,
+  Send,
   Sun,
 } from 'lucide-react';
 import { BRAND_CONFIG } from '@/config/brand';
@@ -44,19 +49,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   ];
 
   const socialItems = [
-    BRAND_CONFIG.twitterUrl ? { label: t.nav.creatorXLabel, href: BRAND_CONFIG.twitterUrl } : null,
-    BRAND_CONFIG.telegramUrl ? { label: 'Telegram', href: BRAND_CONFIG.telegramUrl } : null,
-    BRAND_CONFIG.discordUrl ? { label: 'Discord', href: BRAND_CONFIG.discordUrl } : null,
-    BRAND_CONFIG.websiteUrl ? { label: 'Website', href: BRAND_CONFIG.websiteUrl } : null,
-    BRAND_CONFIG.docsUrl ? { label: 'Docs', href: BRAND_CONFIG.docsUrl } : null,
-    { label: 'Explorer', href: 'https://sepolia-explorer.giwa.io' },
-  ].filter((x): x is { label: string; href: string } => Boolean(x));
+    BRAND_CONFIG.twitterUrl ? { label: 'X / Twitter', href: BRAND_CONFIG.twitterUrl, icon: AtSign } : null,
+    BRAND_CONFIG.telegramUrl ? { label: 'Telegram', href: BRAND_CONFIG.telegramUrl, icon: Send } : null,
+    BRAND_CONFIG.discordUrl ? { label: 'Discord', href: BRAND_CONFIG.discordUrl, icon: MessageSquare } : null,
+    BRAND_CONFIG.websiteUrl ? { label: 'Website', href: BRAND_CONFIG.websiteUrl, icon: Globe } : null,
+    BRAND_CONFIG.docsUrl ? { label: 'Docs', href: BRAND_CONFIG.docsUrl, icon: FileText } : null,
+    { label: 'Explorer', href: 'https://sepolia-explorer.giwa.io', icon: Blocks },
+  ].filter((x): x is { label: string; href: string; icon: React.ComponentType<{ className?: string }> } =>
+    Boolean(x),
+  );
 
   return (
     <div className="flex min-h-screen flex-col bg-canvas text-graphite-900">
       {/* Sleek trading-terminal top header */}
       <header className="sticky top-0 z-30 border-b border-graphite-100 bg-surface/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-[1720px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 xl:px-10">
+        <div className="mx-auto flex w-full max-w-[1920px] flex-wrap items-center justify-between gap-3 px-4 py-3 lg:px-6">
           <Link href="/" className="flex items-center gap-3.5">
             <img
               src={BRAND_CONFIG.logoSrc}
@@ -117,7 +124,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Live scrolling ticker strip */}
       <LiveTickerStrip />
 
-      <div className="mx-auto grid w-full max-w-[1720px] flex-1 grid-cols-1 gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[256px_1fr] xl:grid-cols-[288px_1fr] xl:gap-8 xl:px-10">
+      <div className="mx-auto grid w-full max-w-[1920px] flex-1 grid-cols-1 gap-6 px-4 py-6 lg:grid-cols-[244px_minmax(0,1fr)] lg:px-6 xl:gap-6">
         {/* Focused trading-terminal sidebar */}
         <aside className="space-y-4">
           <nav className="rounded-xl border border-graphite-100 bg-surface p-3">
@@ -148,24 +155,43 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </nav>
 
           {socialItems.length > 0 && (
-            <div className="rounded-xl border border-graphite-100 bg-surface p-4 text-sm">
-              <div className="mb-2.5 font-semibold text-graphite-900">{t.nav.linksTitle}</div>
-              <ul className="space-y-2">
-                {socialItems.map((link) => (
-                  <li key={link.label}>
-                    <a
-                      href={link.href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      title={link.label}
-                      className="flex max-w-full items-center gap-1.5 text-xs sm:text-sm text-graphite-500 transition hover:text-accent-600"
-                    >
-                      <span className="truncate">{link.label}</span>
-                      <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                    </a>
-                  </li>
-                ))}
+            <div className="rounded-xl border border-graphite-100 bg-surface p-3">
+              <div className="px-3 pb-2 pt-1 text-[11px] font-semibold uppercase tracking-wider text-graphite-500">
+                {t.nav.linksTitle}
+              </div>
+              <ul className="space-y-1">
+                {socialItems.map((link) => {
+                  const Icon = link.icon;
+                  return (
+                    <li key={link.label}>
+                      <a
+                        href={link.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm font-medium text-graphite-700 transition-colors hover:bg-canvas hover:text-graphite-900"
+                      >
+                        <span className="flex min-w-0 items-center gap-3">
+                          <Icon className="h-4 w-4 shrink-0 text-graphite-500" />
+                          <span className="truncate">{link.label}</span>
+                        </span>
+                        <ExternalLink className="h-3.5 w-3.5 shrink-0 text-graphite-400" />
+                      </a>
+                    </li>
+                  );
+                })}
               </ul>
+              {BRAND_CONFIG.twitterUrl && (
+                <div className="mt-2 border-t border-graphite-100 pt-2">
+                  <a
+                    href={BRAND_CONFIG.twitterUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-medium text-graphite-500 transition-colors hover:bg-canvas hover:text-accent-600"
+                  >
+                    <span className="truncate">{t.nav.creatorCredit}</span>
+                  </a>
+                </div>
+              )}
             </div>
           )}
         </aside>
@@ -175,7 +201,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Compact white-label footer */}
       <footer className="border-t border-graphite-100 bg-surface/60">
-        <div className="mx-auto flex max-w-[1720px] flex-wrap items-center justify-between gap-3 px-4 py-5 text-xs text-graphite-500 sm:px-6 xl:px-10">
+        <div className="mx-auto flex w-full max-w-[1920px] flex-wrap items-center justify-between gap-3 px-4 py-5 text-xs text-graphite-500 lg:px-6">
           <span>
             <strong className="text-graphite-700">{displayName}</strong> · {t.header.footerTag}
           </span>
@@ -196,7 +222,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <a
               href="https://sepolia-explorer.giwa.io"
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className="hover:text-accent-600"
             >
               GIWA Explorer

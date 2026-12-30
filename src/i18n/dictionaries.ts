@@ -13,6 +13,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       sectionTitle: 'Terminal',
       linksTitle: 'Links',
       creatorXLabel: 'X · Creator @1417_Paradigma',
+      creatorCredit: 'Built by @1417_Paradigma',
     },
     header: {
       network: 'GIWA Sepolia · Chain 91342',
@@ -128,6 +129,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       sectionTitle: 'Терминал',
       linksTitle: 'Ссылки',
       creatorXLabel: 'X (Автор) · @1417_Paradigma',
+      creatorCredit: 'Автор · @1417_Paradigma',
     },
     header: {
       network: 'GIWA Sepolia · Сеть 91342',
@@ -225,6 +227,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       sectionTitle: '交易终端',
       linksTitle: '链接',
       creatorXLabel: 'X (作者) · @1417_Paradigma',
+      creatorCredit: '作者 · @1417_Paradigma',
     },
     header: {
       network: 'GIWA Sepolia · 链 91342',
@@ -322,6 +325,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       sectionTitle: '터미널',
       linksTitle: '링크',
       creatorXLabel: 'X (제작자) · @1417_Paradigma',
+      creatorCredit: '제작 · @1417_Paradigma',
     },
     header: {
       network: 'GIWA Sepolia · 체인 91342',
@@ -419,6 +423,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       sectionTitle: 'ターミナル',
       linksTitle: 'リンク',
       creatorXLabel: 'X (作成者) · @1417_Paradigma',
+      creatorCredit: '作成 · @1417_Paradigma',
     },
     header: {
       network: 'GIWA Sepolia · チェーン 91342',
@@ -516,6 +521,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       sectionTitle: 'المحطة',
       linksTitle: 'روابط',
       creatorXLabel: 'X (المطوّر) · @1417_Paradigma',
+      creatorCredit: 'تطوير · @1417_Paradigma',
     },
     header: {
       network: 'GIWA Sepolia · الشبكة 91342',
@@ -613,6 +619,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       sectionTitle: 'Terminal',
       linksTitle: 'Enlaces',
       creatorXLabel: 'X (Creador) · @1417_Paradigma',
+      creatorCredit: 'Creado por @1417_Paradigma',
     },
     header: {
       network: 'GIWA Sepolia · Red 91342',
@@ -710,6 +717,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       sectionTitle: 'Terminal',
       linksTitle: 'Links',
       creatorXLabel: 'X (Criador) · @1417_Paradigma',
+      creatorCredit: 'Criado por @1417_Paradigma',
     },
     header: {
       network: 'GIWA Sepolia · Rede 91342',

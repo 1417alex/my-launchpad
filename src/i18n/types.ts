@@ -29,6 +29,7 @@ export interface TranslationDict {
     sectionTitle: string;
     linksTitle: string;
     creatorXLabel: string;
+    creatorCredit: string;
   };
   header: {
     network: string;
