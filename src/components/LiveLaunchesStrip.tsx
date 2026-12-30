@@ -2,7 +2,17 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Activity, ExternalLink, RefreshCw, Search, Share2, Trophy } from 'lucide-react';
+import {
+  Activity,
+  ExternalLink,
+  LayoutGrid,
+  List,
+  RefreshCw,
+  Search,
+  Share2,
+  Trophy,
+} from 'lucide-react';
+import { MiniSparkline, TokenAvatar, getTokenGradient } from '@/components/TokenVisuals';
 import { BRAND_CONFIG } from '@/config/brand';
 import { formatUnits } from '@/lib/ammora-onchain-encoder';
 import {
@@ -14,7 +24,17 @@ import { buildShareOnXUrl } from '@/lib/social';
 import { shortAddress } from '@/lib/wallet';
 import { useI18n } from '@/i18n/I18nProvider';
 
-type StatusFilter = 'all' | 'active' | 'ready' | 'migrated';
+type StatusFilter = 'all' | 'active' | 'near' | 'migrated';
+type SortOption = 'reserve' | 'newest' | 'closest';
+type ViewMode = 'grid' | 'list';
+type GridDensity = 3 | 4;
+
+function progressFor(item: DiscoveredLaunch): number {
+  const reserve = BigInt(item.quoteReserve || '0');
+  const threshold = BigInt(item.migrationQuoteThreshold || '0');
+  if (threshold <= 0n) return 0;
+  return Math.max(0, Math.min(100, Number((reserve * 10000n) / threshold) / 100));
+}
 
 export function LiveLaunchesStrip() {
   const { t } = useI18n();
@@ -24,6 +44,9 @@ export function LiveLaunchesStrip() {
   const [scannedBlocks, setScannedBlocks] = useState<number>(0);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<StatusFilter>('all');
+  const [sortBy, setSortBy] = useState<SortOption>('reserve');
+  const [viewMode, setViewMode] = useState<ViewMode>('grid');
+  const [density, setDensity] = useState<GridDensity>(3);
 
   const triggerRefresh = useCallback((force: boolean) => {
     discoverGiwaLaunches({ force }).catch(() => {
@@ -45,18 +68,22 @@ export function LiveLaunchesStrip() {
   const stats = useMemo(() => {
     let activeCount = 0;
     let readyCount = 0;
+    let nearCount = 0;
     let migratedCount = 0;
     let totalReserve = 0n;
     for (const item of launches) {
+      const pct = progressFor(item);
       if (item.status === 1) activeCount++;
       else if (item.status === 2) readyCount++;
       else if (item.status === 3) migratedCount++;
+      if (item.status !== 3 && (pct >= 50 || item.status === 2)) nearCount++;
       totalReserve += BigInt(item.quoteReserve || '0');
     }
     return {
       total: launches.length,
       activeCount,
       readyCount,
+      nearCount,
       migratedCount,
       totalReserve,
     };
@@ -64,9 +91,9 @@ export function LiveLaunchesStrip() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return launches.filter((item) => {
+    const list = launches.filter((item) => {
       if (filter === 'active' && item.status !== 1) return false;
-      if (filter === 'ready' && item.status !== 2) return false;
+      if (filter === 'near' && (item.status === 3 || (progressFor(item) < 50 && item.status !== 2))) return false;
       if (filter === 'migrated' && item.status !== 3) return false;
       if (!q) return true;
       return (
@@ -76,7 +103,21 @@ export function LiveLaunchesStrip() {
         item.tokenAddress.toLowerCase().includes(q)
       );
     });
-  }, [launches, search, filter]);
+
+    return [...list].sort((a, b) => {
+      if (sortBy === 'newest') return b.blockNumber - a.blockNumber;
+      if (sortBy === 'closest') {
+        const pa = a.status === 3 ? -1 : progressFor(a);
+        const pb = b.status === 3 ? -1 : progressFor(b);
+        if (pb !== pa) return pb - pa;
+      }
+      const ra = BigInt(a.quoteReserve || '0');
+      const rb = BigInt(b.quoteReserve || '0');
+      if (rb > ra) return 1;
+      if (rb < ra) return -1;
+      return b.blockNumber - a.blockNumber;
+    });
+  }, [launches, search, filter, sortBy]);
 
   const leaderboard = useMemo(() => {
     return [...launches]
@@ -95,10 +136,15 @@ export function LiveLaunchesStrip() {
   }, [launches]);
 
   const statusBadge = (status: number) => {
-    if (status === 2) return { label: t.status.ready, cls: 'bg-emerald-50 text-emerald-700' };
-    if (status === 3) return { label: t.status.migrated, cls: 'bg-accent-50 text-accent-600' };
-    return { label: t.status.active, cls: 'bg-amber-50 text-amber-800' };
+    if (status === 2) return { label: t.status.ready, cls: 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/30' };
+    if (status === 3) return { label: t.status.migrated, cls: 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/40' };
+    return { label: t.status.active, cls: 'bg-violet-500/25 text-violet-100 border border-violet-400/30' };
   };
+
+  const gridColsCls =
+    density === 4
+      ? 'grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4'
+      : 'grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3';
 
   return (
     <div className="space-y-5">
@@ -136,58 +182,124 @@ export function LiveLaunchesStrip() {
         </div>
       </div>
 
-      {/* Main Grid: Token Cards + Side Panels (Pulse, Leaderboard, X Community) */}
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1fr_340px]">
+      {/* Main Grid: Upgraded Full-Bleed Cards + Side Panels */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1fr_320px]">
         <section className="space-y-4 rounded-xl border border-graphite-100 bg-surface p-4 lg:p-5">
-          {/* Search, Filters & Refresh */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="relative min-w-[240px] flex-1">
+          {/* Top Search + Refresh Row */}
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative min-w-[220px] flex-1">
               <Search className="pointer-events-none absolute top-3 start-3 h-4 w-4 text-graphite-500" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={t.discover.searchPlaceholder}
-                className="w-full rounded-lg border border-graphite-100 bg-canvas py-2.5 pe-3 ps-9 text-xs sm:text-sm text-graphite-900 placeholder:text-graphite-500"
+                className="w-full rounded-lg border border-graphite-100 bg-canvas py-2.5 pe-3 ps-9 text-xs text-graphite-900 placeholder:text-graphite-500 sm:text-sm"
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => triggerRefresh(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 text-xs font-medium text-graphite-700 transition hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+              {loading
+                ? scannedBlocks > 0
+                  ? `${t.discover.scanning} (${scannedBlocks.toLocaleString()})`
+                  : t.discover.scanning
+                : t.discover.refresh}
+            </button>
+          </div>
+
+          {/* Filter Tabs + Sort + Grid/List + 3x/4x Density */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
-                  ['all', t.discover.filterAll],
-                  ['active', t.discover.statActive],
-                  ['ready', t.discover.statReady],
-                  ['migrated', t.discover.statMigrated],
+                  ['all', `${t.discover.filterAll} (${stats.total})`],
+                  ['active', `${t.discover.statActive} (${stats.activeCount})`],
+                  ['near', `Near Graduation ≥50% (${stats.nearCount})`],
+                  ['migrated', `${t.discover.statMigrated} (${stats.migratedCount})`],
                 ] as const
               ).map(([key, label]) => (
                 <button
                   key={key}
                   type="button"
                   onClick={() => setFilter(key)}
-                  className={`rounded-lg px-3 py-2 text-xs font-medium transition ${
+                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
                     filter === key
-                      ? 'bg-accent-600 text-white'
+                      ? key === 'migrated'
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-accent-600 text-white'
                       : 'border border-graphite-100 bg-canvas text-graphite-700 hover:border-accent-600 hover:text-accent-600'
                   }`}
                 >
                   {label}
                 </button>
               ))}
+            </div>
 
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => triggerRefresh(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-graphite-100 bg-canvas px-3 py-2 text-xs font-medium text-graphite-700 transition hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as SortOption)}
+                aria-label="Sort tokens"
+                className="rounded-lg border border-graphite-100 bg-canvas px-2.5 py-1.5 text-xs font-medium text-graphite-700 focus:border-accent-600 focus:outline-none"
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-                {loading
-                  ? scannedBlocks > 0
-                    ? `${t.discover.scanning} (${scannedBlocks.toLocaleString()})`
-                    : t.discover.scanning
-                  : t.discover.refresh}
-              </button>
+                <option value="reserve">Highest Reserve</option>
+                <option value="newest">Newest</option>
+                <option value="closest">Closest to Graduation</option>
+              </select>
+
+              <div className="inline-flex rounded-lg border border-graphite-100 bg-canvas p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('grid')}
+                  title="Grid view"
+                  aria-label="Grid view"
+                  className={`rounded-md p-1.5 transition ${
+                    viewMode === 'grid'
+                      ? 'bg-surface text-accent-600 shadow-sm'
+                      : 'text-graphite-500 hover:text-graphite-900'
+                  }`}
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('list')}
+                  title="List view"
+                  aria-label="List view"
+                  className={`rounded-md p-1.5 transition ${
+                    viewMode === 'list'
+                      ? 'bg-surface text-accent-600 shadow-sm'
+                      : 'text-graphite-500 hover:text-graphite-900'
+                  }`}
+                >
+                  <List className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              {viewMode === 'grid' && (
+                <div className="hidden rounded-lg border border-graphite-100 bg-canvas p-0.5 text-[11px] font-medium 2xl:inline-flex">
+                  {([3, 4] as const).map((cols) => (
+                    <button
+                      key={cols}
+                      type="button"
+                      onClick={() => setDensity(cols)}
+                      className={`rounded-md px-2 py-1 transition ${
+                        density === cols
+                          ? 'bg-surface text-accent-600 shadow-sm'
+                          : 'text-graphite-500 hover:text-graphite-900'
+                      }`}
+                    >
+                      {cols}×
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
@@ -205,7 +317,7 @@ export function LiveLaunchesStrip() {
           )}
 
           {!loading && !error && filtered.length === 0 && (
-            <div className="rounded-lg border border-graphite-100 bg-canvas p-6 text-center text-xs text-graphite-500">
+            <div className="rounded-lg border border-graphite-100 bg-canvas p-8 text-center text-xs text-graphite-500">
               <p>{t.discover.emptyState}</p>
               <Link href="/create" className="mt-2 inline-block font-medium text-accent-600 hover:underline">
                 {t.discover.launchLink}
@@ -213,99 +325,224 @@ export function LiveLaunchesStrip() {
             </div>
           )}
 
-          {filtered.length > 0 && (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          {/* Full-Bleed Visual Grid View */}
+          {filtered.length > 0 && viewMode === 'grid' && (
+            <div className={`grid ${gridColsCls}`}>
               {filtered.map((item) => {
                 const reserve = BigInt(item.quoteReserve || '0');
-                const threshold = BigInt(item.migrationQuoteThreshold || '0');
-                const pct =
-                  threshold > 0n
-                    ? Math.max(0, Math.min(100, Number((reserve * 10000n) / threshold) / 100))
-                    : 0;
+                const pct = progressFor(item);
+                const isGraduated = item.status === 3;
                 const badge = statusBadge(item.status);
                 const shareHref = buildShareOnXUrl({
-                  text: `Trading ${item.symbol} (${item.name}) on ${BRAND_CONFIG.name} (GIWA Sepolia)! Reserve: ${formatUnits(reserve, 18, 4)} WETH (${pct.toFixed(1)}%).`,
+                  text: `Trading $${item.symbol} (${item.name}) on ${BRAND_CONFIG.name} (GIWA Sepolia)! Reserve: ${formatUnits(reserve, 18, 4)} WETH (${pct.toFixed(1)}%).`,
                   url:
                     typeof window !== 'undefined'
-                      ? `${window.location.origin}/swap?curve=${item.curveAddress}`
+                      ? `${window.location.origin}/token/${item.curveAddress}`
                       : undefined,
                 });
 
                 return (
-                  <div
+                  <article
                     key={item.curveAddress}
-                    className="flex flex-col justify-between space-y-3 rounded-xl border border-graphite-100 bg-canvas p-4 text-xs transition hover:border-accent-600/60"
+                    className={`group relative flex flex-col justify-between overflow-hidden rounded-xl border bg-gradient-to-br p-4 text-xs transition duration-200 hover:-translate-y-0.5 hover:shadow-lg ${getTokenGradient(
+                      item.curveAddress,
+                      item.status,
+                    )} ${
+                      isGraduated
+                        ? 'border-emerald-500/40 hover:border-emerald-400/80 hover:shadow-emerald-500/10'
+                        : 'border-violet-500/30 hover:border-violet-400/75 hover:shadow-violet-500/15'
+                    }`}
                   >
-                    <div className="space-y-2.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="truncate text-sm font-semibold text-graphite-900">
-                            <span dir="ltr">{item.symbol}</span>
-                            {item.name && item.name !== item.symbol ? (
-                              <span className="ms-1.5 text-xs font-normal text-graphite-500">
-                                · {item.name}
-                              </span>
-                            ) : null}
-                          </div>
-                          <div dir="ltr" className="mt-0.5 font-mono text-[10px] text-graphite-500">
-                            {shortAddress(item.curveAddress)}
-                          </div>
-                        </div>
-                        <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${badge.cls}`}>
-                          {badge.label}
-                        </span>
-                      </div>
+                    {/* Subtle vignette overlay for crisp contrast */}
+                    <div
+                      className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-black/25 to-transparent"
+                      aria-hidden="true"
+                    />
 
-                      <div className="space-y-1.5">
-                        <div className="flex justify-between font-mono text-[10px] text-graphite-500">
-                          <span>{t.discover.reserveProgress}</span>
-                          <span dir="ltr" className="text-graphite-700">
-                            {formatUnits(reserve, 18, 6)} / {formatUnits(threshold, 18, 6)} WETH ({pct.toFixed(1)}%)
+                    <div className="relative z-10 space-y-3">
+                      <Link href={`/token/${item.curveAddress}`} className="block space-y-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <TokenAvatar
+                              symbol={item.symbol}
+                              seed={item.curveAddress}
+                              status={item.status}
+                              size="md"
+                            />
+                            <div className="min-w-0">
+                              <div className="truncate text-sm font-bold text-white group-hover:text-violet-200">
+                                <span dir="ltr">${item.symbol}</span>
+                              </div>
+                              <div className="truncate text-[11px] text-white/65">
+                                {item.name && item.name !== item.symbol
+                                  ? item.name
+                                  : item.blockNumber > 0
+                                    ? `Block #${item.blockNumber}`
+                                    : shortAddress(item.curveAddress)}
+                              </div>
+                            </div>
+                          </div>
+
+                          <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${badge.cls}`}>
+                            {badge.label}
                           </span>
                         </div>
-                        <div className="h-1.5 overflow-hidden rounded-full bg-graphite-100">
-                          <div
-                            className="h-full rounded-full bg-accent-600 transition-all"
-                            style={{ width: `${pct}%` }}
+
+                        {/* Sparkline + Key Stats */}
+                        <div className="flex items-end justify-between gap-3 pt-1">
+                          <div>
+                            <div className="text-[10px] text-white/55">Reserve</div>
+                            <div dir="ltr" className="font-mono text-sm font-bold text-white">
+                              {formatUnits(reserve, 18, 4)} WETH
+                            </div>
+                          </div>
+                          <MiniSparkline
+                            progressPct={pct}
+                            seed={item.curveAddress}
+                            isGraduated={isGraduated}
                           />
                         </div>
+
+                        <div className="space-y-1">
+                          <div className="flex justify-between font-mono text-[10px] text-white/70">
+                            <span>{item.blockNumber > 0 ? `#${item.blockNumber}` : shortAddress(item.curveAddress)}</span>
+                            <span dir="ltr" className="font-semibold text-white">
+                              {pct.toFixed(1)}%
+                            </span>
+                          </div>
+                          <div className="h-1.5 overflow-hidden rounded-full bg-white/15">
+                            <div
+                              className={`h-full rounded-full transition-all ${
+                                isGraduated ? 'bg-emerald-400' : 'bg-violet-400'
+                              }`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      </Link>
+
+                      <div className="flex items-center gap-2 pt-1">
+                        <Link
+                          href={`/token/${item.curveAddress}`}
+                          className="flex-1 rounded-lg bg-accent-600 px-3 py-1.5 text-center text-[11px] font-medium text-white transition hover:bg-accent-500"
+                        >
+                          Trade
+                        </Link>
+                        <Link
+                          href={`/swap?curve=${item.curveAddress}`}
+                          className="rounded-lg border border-white/20 bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white backdrop-blur transition hover:bg-white/20"
+                        >
+                          Swap
+                        </Link>
+                        <a
+                          href={shareHref}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={t.discover.shareOnX}
+                          className="inline-flex items-center justify-center rounded-lg border border-white/20 bg-white/10 p-1.5 text-white backdrop-blur transition hover:bg-white/20"
+                        >
+                          <Share2 className="h-3.5 w-3.5" />
+                        </a>
                       </div>
                     </div>
-
-                    <div className="flex items-center gap-2 pt-1">
-                      <Link
-                        href={`/swap?curve=${item.curveAddress}`}
-                        className="flex-1 rounded-lg bg-accent-600 px-3 py-1.5 text-center text-[11px] font-medium text-white transition hover:bg-accent-500"
-                      >
-                        {t.discover.trade}
-                      </Link>
-                      <Link
-                        href={`/liquidity?curve=${item.curveAddress}`}
-                        className="rounded-lg border border-graphite-100 bg-surface px-2.5 py-1.5 text-[11px] font-medium text-graphite-700 transition hover:border-accent-600 hover:text-accent-600"
-                      >
-                        {t.discover.liquidityBtn}
-                      </Link>
-                      <a
-                        href={shareHref}
-                        target="_blank"
-                        rel="noreferrer"
-                        title={t.discover.shareOnX}
-                        className="inline-flex items-center justify-center rounded-lg border border-graphite-100 bg-surface p-1.5 text-graphite-700 transition hover:border-accent-600 hover:text-accent-600"
-                      >
-                        <Share2 className="h-3.5 w-3.5" />
-                      </a>
-                    </div>
-                  </div>
+                  </article>
                 );
               })}
+            </div>
+          )}
+
+          {/* Compact List View */}
+          {filtered.length > 0 && viewMode === 'list' && (
+            <div className="overflow-x-auto rounded-xl border border-graphite-100">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-canvas text-[11px] text-graphite-500">
+                  <tr>
+                    <th className="px-3.5 py-2.5 font-medium">Token</th>
+                    <th className="px-3.5 py-2.5 font-medium">Status</th>
+                    <th className="px-3.5 py-2.5 font-medium">Reserve</th>
+                    <th className="px-3.5 py-2.5 font-medium">Progress</th>
+                    <th className="hidden px-3.5 py-2.5 font-medium sm:table-cell">Curve</th>
+                    <th className="px-3.5 py-2.5 text-right font-medium">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-graphite-100 bg-surface">
+                  {filtered.map((item) => {
+                    const reserve = BigInt(item.quoteReserve || '0');
+                    const pct = progressFor(item);
+                    const isGraduated = item.status === 3;
+                    return (
+                      <tr key={item.curveAddress} className="transition hover:bg-canvas/70">
+                        <td className="px-3.5 py-2.5">
+                          <Link
+                            href={`/token/${item.curveAddress}`}
+                            className="flex items-center gap-2.5 font-semibold text-graphite-900 hover:text-accent-600"
+                          >
+                            <TokenAvatar
+                              symbol={item.symbol}
+                              seed={item.curveAddress}
+                              status={item.status}
+                              size="sm"
+                            />
+                            <div className="min-w-0">
+                              <div dir="ltr" className="truncate">${item.symbol}</div>
+                              <div className="truncate text-[10px] font-normal text-graphite-500">{item.name}</div>
+                            </div>
+                          </Link>
+                        </td>
+                        <td className="px-3.5 py-2.5">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                              isGraduated
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-accent-50 text-accent-600'
+                            }`}
+                          >
+                            {isGraduated ? t.status.migrated : item.status === 2 ? t.status.ready : t.status.active}
+                          </span>
+                        </td>
+                        <td dir="ltr" className="px-3.5 py-2.5 font-mono font-semibold text-graphite-900">
+                          {formatUnits(reserve, 18, 4)} WETH
+                        </td>
+                        <td dir="ltr" className="px-3.5 py-2.5">
+                          <div className="flex items-center gap-2">
+                            <div className="h-1.5 w-16 overflow-hidden rounded-full bg-graphite-100">
+                              <div
+                                className={`h-full rounded-full ${isGraduated ? 'bg-emerald-500' : 'bg-accent-600'}`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                            <span className="font-mono text-[11px] text-graphite-700">{pct.toFixed(1)}%</span>
+                          </div>
+                        </td>
+                        <td className="hidden px-3.5 py-2.5 sm:table-cell">
+                          <MiniSparkline
+                            progressPct={pct}
+                            seed={item.curveAddress}
+                            isGraduated={isGraduated}
+                            width={72}
+                            height={22}
+                          />
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right">
+                          <Link
+                            href={`/token/${item.curveAddress}`}
+                            className="inline-flex rounded-lg bg-accent-600 px-3 py-1 text-[11px] font-medium text-white hover:bg-accent-500"
+                          >
+                            Trade
+                          </Link>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           )}
         </section>
 
         {/* Right Side Column: Pulse, Leaderboard, Official X Community */}
         <div className="space-y-4">
-          {/* Pulse live feed */}
-          <section className="space-y-3 rounded-xl border border-graphite-100 bg-surface p-4 lg:p-5 text-xs sm:text-sm">
+          <section className="space-y-3 rounded-xl border border-graphite-100 bg-surface p-4 text-xs sm:text-sm lg:p-5">
             <div className="flex items-center gap-2.5">
               <Activity className="h-4 w-4 text-accent-600" />
               <div>
@@ -318,7 +555,7 @@ export function LiveLaunchesStrip() {
             ) : (
               <ul className="space-y-2">
                 {pulseItems.map((item) => {
-                  const badge = statusBadge(item.status);
+                  const isGraduated = item.status === 3;
                   return (
                     <li
                       key={item.curveAddress}
@@ -326,18 +563,24 @@ export function LiveLaunchesStrip() {
                     >
                       <div className="min-w-0">
                         <Link
-                          href={`/swap?curve=${item.curveAddress}`}
+                          href={`/token/${item.curveAddress}`}
                           dir="ltr"
                           className="block truncate font-semibold text-graphite-900 hover:text-accent-600"
                         >
-                          {item.symbol}
+                          ${item.symbol}
                         </Link>
                         <span dir="ltr" className="font-mono text-[10px] text-graphite-500">
                           {item.blockNumber > 0 ? `#${item.blockNumber}` : shortAddress(item.curveAddress)}
                         </span>
                       </div>
-                      <span className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-medium ${badge.cls}`}>
-                        {badge.label}
+                      <span
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-medium ${
+                          isGraduated
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-accent-50 text-accent-600'
+                        }`}
+                      >
+                        {isGraduated ? t.status.migrated : item.status === 2 ? t.status.ready : t.status.active}
                       </span>
                     </li>
                   );
@@ -346,8 +589,7 @@ export function LiveLaunchesStrip() {
             )}
           </section>
 
-          {/* Curve Leaderboard (100% live on-chain reserve) */}
-          <section className="space-y-3 rounded-xl border border-graphite-100 bg-surface p-4 lg:p-5 text-xs sm:text-sm">
+          <section className="space-y-3 rounded-xl border border-graphite-100 bg-surface p-4 text-xs sm:text-sm lg:p-5">
             <div className="flex items-center gap-2.5">
               <Trophy className="h-4 w-4 text-amber-500" />
               <div>
@@ -369,11 +611,11 @@ export function LiveLaunchesStrip() {
                         {idx + 1}
                       </span>
                       <Link
-                        href={`/swap?curve=${item.curveAddress}`}
+                        href={`/token/${item.curveAddress}`}
                         dir="ltr"
                         className="truncate font-semibold text-graphite-900 hover:text-accent-600"
                       >
-                        {item.symbol}
+                        ${item.symbol}
                       </Link>
                     </div>
                     <span dir="ltr" className="shrink-0 font-mono text-[10px] text-graphite-700">
@@ -385,8 +627,7 @@ export function LiveLaunchesStrip() {
             )}
           </section>
 
-          {/* Official X Community card (zero third-party embed scripts) */}
-          <section className="space-y-3 rounded-xl border border-accent-100 bg-accent-50/60 p-4 lg:p-5 text-xs sm:text-sm">
+          <section className="space-y-3 rounded-xl border border-accent-100 bg-accent-50/60 p-4 text-xs sm:text-sm lg:p-5">
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-semibold text-graphite-900">{t.discover.xCommunityTitle}</h3>
               <span dir="ltr" className="font-mono text-xs text-accent-600">
