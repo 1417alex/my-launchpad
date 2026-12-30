@@ -81,12 +81,12 @@ export async function fetchCurveTradeHistory(
   let latestBlock = 0n;
   let latestTimestamp = nowSec;
   try {
-    const blockHex = await queuedRpcPost<string>(GIWA_SEPOLIA_RPC_URL, 'eth_blockNumber', []);
+    const blockHex = await queuedRpcPost<string>('eth_blockNumber', [], GIWA_SEPOLIA_RPC_URL);
     latestBlock = parseHexBigInt(blockHex);
     const blockInfo = await queuedRpcPost<{ timestamp?: string } | null>(
-      GIWA_SEPOLIA_RPC_URL,
       'eth_getBlockByNumber',
       ['latest', false],
+      GIWA_SEPOLIA_RPC_URL,
     );
     if (blockInfo?.timestamp) {
       const ts = Number(parseHexBigInt(blockInfo.timestamp));
@@ -113,22 +113,30 @@ export async function fetchCurveTradeHistory(
     let sellsLogs: RawLog[] = [];
     try {
       const [buysRes, sellsRes] = await Promise.all([
-        queuedRpcPost<RawLog[]>(GIWA_SEPOLIA_RPC_URL, 'eth_getLogs', [
-          {
-            address: GIWA_WETH_ADDRESS,
-            fromBlock: fromHex,
-            toBlock: toHex,
-            topics: [TRANSFER_TOPIC, null, curveTopic],
-          },
-        ]),
-        queuedRpcPost<RawLog[]>(GIWA_SEPOLIA_RPC_URL, 'eth_getLogs', [
-          {
-            address: GIWA_WETH_ADDRESS,
-            fromBlock: fromHex,
-            toBlock: toHex,
-            topics: [TRANSFER_TOPIC, curveTopic, null],
-          },
-        ]),
+        queuedRpcPost<RawLog[]>(
+          'eth_getLogs',
+          [
+            {
+              address: GIWA_WETH_ADDRESS,
+              fromBlock: fromHex,
+              toBlock: toHex,
+              topics: [TRANSFER_TOPIC, null, curveTopic],
+            },
+          ],
+          GIWA_SEPOLIA_RPC_URL,
+        ),
+        queuedRpcPost<RawLog[]>(
+          'eth_getLogs',
+          [
+            {
+              address: GIWA_WETH_ADDRESS,
+              fromBlock: fromHex,
+              toBlock: toHex,
+              topics: [TRANSFER_TOPIC, curveTopic, null],
+            },
+          ],
+          GIWA_SEPOLIA_RPC_URL,
+        ),
       ]);
       if (Array.isArray(buysRes)) buysLogs = buysRes;
       if (Array.isArray(sellsRes)) sellsLogs = sellsRes;
