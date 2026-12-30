@@ -95,7 +95,16 @@ function isRevertLike(msg: string): boolean {
   return /revert|call exception|invalid opcode|execution reverted|missing revert data/i.test(msg);
 }
 
-export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: string }) {
+export function CurveSwapPanel({
+  initialCurveAddress,
+  size = 'compact',
+  onSelectedCurveChange,
+}: {
+  initialCurveAddress?: string;
+  size?: 'compact' | 'comfortable';
+  onSelectedCurveChange?: (curveAddr: string) => void;
+}) {
+  const roomy = size === 'comfortable';
   const { address, isOnGiwaSepolia, connect, switchToGiwa } = useWallet();
   const { t } = useI18n();
 
@@ -930,11 +939,25 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
           : `2 wallet signatures: Approve ${side === 'sell' ? baseSymbol : 'WETH'} → Swap`
       : null;
 
+  useEffect(() => {
+    if (curveInput.trim() && /^0x[0-9a-fA-F]{40}$/.test(curveInput.trim())) {
+      onSelectedCurveChange?.(curveInput.trim());
+    }
+  }, [curveInput, onSelectedCurveChange]);
+
   return (
-    <section className="space-y-4 rounded-xl border border-accent-100 bg-surface p-4 text-xs">
+    <section
+      className={
+        roomy
+          ? 'space-y-5 rounded-xl border border-accent-100 bg-surface p-6 text-sm shadow-lg shadow-black/20'
+          : 'space-y-4 rounded-xl border border-accent-100 bg-surface p-4 text-xs'
+      }
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-sm font-semibold text-graphite-900">On-Chain Curve Swap</h2>
+          <h2 className={roomy ? 'text-lg font-semibold text-graphite-900' : 'text-sm font-semibold text-graphite-900'}>
+            On-Chain Curve Swap
+          </h2>
           <p className="text-[11px] text-graphite-500">
             Live browser-wallet swaps on GIWA Sepolia (<code>ALCSegmentedPoolV4</code>).
           </p>

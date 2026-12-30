@@ -187,43 +187,98 @@ function writeLocalCache(payload: CachePayload): void {
   }
 }
 
+const VERIFY_CONCURRENCY = 4;
+const FAST_FIRST_CHUNK = 2_500n;
+const BATCH_TIMEOUT_MS = 10_000;
+
+async function batchEthCalls(
+  calls: ReadonlyArray<{ to: `0x${string}`; data: `0x${string}` }>,
+  rpcUrl: string,
+): Promise<Array<`0x${string}` | null>> {
+  if (calls.length === 0) return [];
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), BATCH_TIMEOUT_MS);
+  try {
+    const payload = calls.map((c, idx) => ({
+      jsonrpc: '2.0',
+      id: idx + 1,
+      method: 'eth_call',
+      params: [{ to: c.to, data: c.data }, 'latest'],
+    }));
+    const res = await fetch(rpcUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = (await res.json()) as unknown;
+    if (!Array.isArray(json)) throw new Error('Batch RPC not supported');
+    const byId = new Map<number, `0x${string}` | null>();
+    for (const item of json) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as { id?: number; result?: unknown; error?: unknown };
+      if (typeof obj.id !== 'number') continue;
+      if (typeof obj.result === 'string' && obj.result.startsWith('0x')) {
+        byId.set(obj.id, obj.result as `0x${string}`);
+      } else {
+        byId.set(obj.id, null);
+      }
+    }
+    return calls.map((_, idx) => byId.get(idx + 1) ?? null);
+  } catch {
+    // Graceful fallback to individual ethCall reads if endpoint rejects batch arrays
+    return Promise.all(
+      calls.map((c) => ethCall(c.to, c.data, rpcUrl, true).catch(() => null)),
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function verifyCandidateCurve(
   cand: { addr: `0x${string}`; blockNumber: number },
   rpcUrl: string,
 ): Promise<DiscoveredLaunch | null> {
-  // Always use GIWA Sepolia public RPC (`preferPublicRpc = true`)
-  const statusHex = await ethCall(cand.addr, encodeCurveRead('status'), rpcUrl, true);
+  // Batch 1: read all 4 curve state fields in ONE HTTP round-trip
+  const curveRes = await batchEthCalls(
+    [
+      { to: cand.addr, data: encodeCurveRead('status') },
+      { to: cand.addr, data: encodeCurveRead('baseToken') },
+      { to: cand.addr, data: encodeCurveRead('quoteReserve') },
+      { to: cand.addr, data: encodeCurveRead('migrationQuoteThreshold') },
+    ],
+    rpcUrl,
+  );
+  const statusHex = curveRes[0] ?? null;
   if (!statusHex || statusHex === '0x') return null;
   const status = Number(decodeUint256(statusHex));
   if (!(status === 1 || status === 2 || status === 3)) {
     return null;
   }
 
-  const baseTokenHex = await ethCall(cand.addr, encodeCurveRead('baseToken'), rpcUrl, true);
+  const baseTokenHex = curveRes[1] ?? null;
   if (!baseTokenHex || baseTokenHex === '0x') return null;
   const tokenAddress = decodeAddress(baseTokenHex);
   if (tokenAddress.toLowerCase() === ZERO_ADDRESS) {
     return null;
   }
 
-  const quoteResHex = await ethCall(cand.addr, encodeCurveRead('quoteReserve'), rpcUrl, true).catch(
-    () => '0x0' as `0x${string}`,
-  );
-  const migQuoteHex = await ethCall(
-    cand.addr,
-    encodeCurveRead('migrationQuoteThreshold'),
+  const quoteResHex = curveRes[2] ?? ('0x0' as `0x${string}`);
+  const migQuoteHex = curveRes[3] ?? ('0x0' as `0x${string}`);
+
+  // Batch 2: read ERC-20 metadata in ONE HTTP round-trip
+  const metaRes = await batchEthCalls(
+    [
+      { to: tokenAddress, data: encodeSymbol() },
+      { to: tokenAddress, data: encodeName() },
+      { to: tokenAddress, data: encodeDecimals() },
+    ],
     rpcUrl,
-    true,
-  ).catch(() => '0x0' as `0x${string}`);
-  const symHex = await ethCall(tokenAddress, encodeSymbol(), rpcUrl, true).catch(
-    () => '0x' as `0x${string}`,
   );
-  const nameHex = await ethCall(tokenAddress, encodeName(), rpcUrl, true).catch(
-    () => '0x' as `0x${string}`,
-  );
-  const decHex = await ethCall(tokenAddress, encodeDecimals(), rpcUrl, true).catch(
-    () => '0x' as `0x${string}`,
-  );
+  const symHex = metaRes[0] ?? ('0x' as `0x${string}`);
+  const nameHex = metaRes[1] ?? ('0x' as `0x${string}`);
+  const decHex = metaRes[2] ?? ('0x' as `0x${string}`);
 
   const decRaw = Number(decodeUint256(decHex));
   const baseDecimals = Number.isInteger(decRaw) && decRaw >= 0 && decRaw <= 18 ? decRaw : 9;
@@ -337,6 +392,10 @@ async function runDiscoveryScan(scanBlocks: bigint, rpcUrl: string): Promise<Dis
     });
     const sorted = Array.from(discoveredMap.values()).sort((a, b) => b.blockNumber - a.blockNumber);
     emitSnapshot({ launches: sorted });
+    // Persist progressively every 5 curves or on first few curves so reload/navigation is instant
+    if (sorted.length <= 6 || sorted.length % 5 === 0) {
+      writeLocalCache(sorted);
+    }
   };
 
   // 1. Check any BRAND_CONFIG.pinnedCurves first so featured curves show up immediately
@@ -362,9 +421,12 @@ async function runDiscoveryScan(scanBlocks: bigint, rpcUrl: string): Promise<Dis
   let consecutiveFailures = 0;
   let lastError: string | null = null;
   let scannedSoFar = 0n;
+  let chunkIndex = 0;
 
   while (cursor > minBlock && discoveredMap.size < MAX_DISCOVERED_CURVES) {
-    const fromPrimary = cursor >= PRIMARY_CHUNK_SIZE ? cursor - PRIMARY_CHUNK_SIZE + 1n : 0n;
+    const stepSize = chunkIndex === 0 ? FAST_FIRST_CHUNK : PRIMARY_CHUNK_SIZE;
+    chunkIndex += 1;
+    const fromPrimary = cursor >= stepSize ? cursor - stepSize + 1n : 0n;
     const clampedFrom = fromPrimary < minBlock ? minBlock : fromPrimary;
 
     const { logs, okCount, errCount, lastError: chunkErr } = await fetchLogsForRange(
@@ -402,17 +464,22 @@ async function runDiscoveryScan(scanBlocks: bigint, rpcUrl: string): Promise<Dis
       const sortedChunk = Array.from(chunkCandidates.values()).sort(
         (a, b) => b.blockNumber - a.blockNumber,
       );
-      for (const cand of sortedChunk) {
+      for (let i = 0; i < sortedChunk.length; i += VERIFY_CONCURRENCY) {
         if (discoveredMap.size >= MAX_DISCOVERED_CURVES) {
           break;
         }
-        const key = cand.addr.toLowerCase();
-        checkedCandidates.add(key);
-        try {
-          const verified = await verifyCandidateCurve(cand, rpcUrl);
-          if (verified) pushVerified(verified);
-        } catch {
-          // candidate is not an active ALCSegmentedPoolV4 curve
+        const batch = sortedChunk.slice(i, i + VERIFY_CONCURRENCY);
+        for (const cand of batch) {
+          checkedCandidates.add(cand.addr.toLowerCase());
+        }
+        const settled = await Promise.allSettled(
+          batch.map((cand) => verifyCandidateCurve(cand, rpcUrl)),
+        );
+        for (const res of settled) {
+          if (res.status === 'fulfilled' && res.value) {
+            if (discoveredMap.size >= MAX_DISCOVERED_CURVES) break;
+            pushVerified(res.value);
+          }
         }
       }
     }

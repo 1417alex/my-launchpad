@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import {
@@ -27,13 +27,17 @@ import {
   encodeDecimals,
   encodeName,
   encodeSymbol,
-  ethCall,
   formatUnits,
+  priorityEthCall,
 } from '@/lib/ammora-onchain-encoder';
 import { discoverGiwaLaunches, getDiscoverySnapshot } from '@/lib/discover-giwa-launches';
 import { readSavedCurves } from '@/lib/launched-tokens';
 import { buildShareOnXUrl } from '@/lib/social';
-import { fetchCurveTradeHistory, type TradeHistorySummary } from '@/lib/trade-history';
+import {
+  fetchCurveTradeHistory,
+  getCachedTradeHistory,
+  type TradeHistorySummary,
+} from '@/lib/trade-history';
 import { shortAddress } from '@/lib/wallet';
 
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
@@ -49,6 +53,54 @@ interface TokenPageMeta {
   migrationQuoteThreshold: bigint;
 }
 
+function safeBigInt(val: string | undefined): bigint {
+  if (!val) return 0n;
+  try {
+    return BigInt(val);
+  } catch {
+    return 0n;
+  }
+}
+
+function findCachedMeta(inputAddr: string): TokenPageMeta | null {
+  if (typeof window === 'undefined' || !/^0x[0-9a-fA-F]{40}$/.test(inputAddr)) {
+    return null;
+  }
+  const lower = inputAddr.toLowerCase();
+  const snap = getDiscoverySnapshot();
+  const disc = snap.launches.find(
+    (l) => l.curveAddress.toLowerCase() === lower || l.tokenAddress.toLowerCase() === lower,
+  );
+  if (disc) {
+    return {
+      curveAddress: disc.curveAddress,
+      baseToken: disc.tokenAddress,
+      name: disc.name || disc.symbol || 'Token',
+      symbol: disc.symbol || 'TOKEN',
+      decimals: disc.baseDecimals || 9,
+      status: disc.status,
+      quoteReserve: safeBigInt(disc.quoteReserve),
+      migrationQuoteThreshold: safeBigInt(disc.migrationQuoteThreshold),
+    };
+  }
+  const saved = readSavedCurves().find(
+    (c) => c.curveAddress.toLowerCase() === lower || c.tokenAddress.toLowerCase() === lower,
+  );
+  if (saved) {
+    return {
+      curveAddress: saved.curveAddress,
+      baseToken: saved.tokenAddress,
+      name: saved.name || saved.symbol || 'Token',
+      symbol: saved.symbol || 'TOKEN',
+      decimals: 9,
+      status: typeof saved.status === 'number' ? saved.status : 1,
+      quoteReserve: 0n,
+      migrationQuoteThreshold: 0n,
+    };
+  }
+  return null;
+}
+
 function relativeTimeLabel(unixSec: number): string {
   const diff = Math.max(0, Math.floor(Date.now() / 1000) - unixSec);
   if (diff < 60) return `${diff}s ago`;
@@ -57,90 +109,137 @@ function relativeTimeLabel(unixSec: number): string {
   return `${Math.floor(diff / 86400)}d ago`;
 }
 
+function TokenPageSkeleton() {
+  return (
+    <div className="space-y-5 animate-pulse" aria-busy="true" aria-label="Loading token market">
+      {/* Header skeleton */}
+      <div className="rounded-xl border border-graphite-100 bg-surface p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="h-12 w-12 rounded-xl bg-graphite-100" />
+            <div className="space-y-2">
+              <div className="h-6 w-36 rounded bg-graphite-100" />
+              <div className="h-3.5 w-52 rounded bg-graphite-100" />
+            </div>
+          </div>
+          <div className="flex items-center gap-6">
+            <div className="space-y-1.5">
+              <div className="h-3 w-14 rounded bg-graphite-100" />
+              <div className="h-5 w-24 rounded bg-graphite-100" />
+            </div>
+            <div className="space-y-1.5">
+              <div className="h-3 w-14 rounded bg-graphite-100" />
+              <div className="h-5 w-16 rounded bg-graphite-100" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 2-column skeleton */}
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1fr_410px]">
+        <div className="space-y-4">
+          <div className="h-[360px] rounded-xl border border-graphite-100 bg-surface" />
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <div key={i} className="h-[70px] rounded-xl border border-graphite-100 bg-surface" />
+            ))}
+          </div>
+        </div>
+        <div className="space-y-4">
+          <div className="h-[430px] rounded-xl border border-graphite-100 bg-surface" />
+          <div className="h-[220px] rounded-xl border border-graphite-100 bg-surface" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function TokenDetailPage() {
   const params = useParams();
   const rawParam = typeof params?.address === 'string' ? params.address.trim() : '';
 
-  const [meta, setMeta] = useState<TokenPageMeta | null>(null);
-  const [loadingMeta, setLoadingMeta] = useState(true);
+  // Frame-0 instant synchronous seed from Discover snapshot / localStorage cache
+  const [meta, setMeta] = useState<TokenPageMeta | null>(() => findCachedMeta(rawParam));
+  const [refreshingMeta, setRefreshingMeta] = useState(false);
   const [metaError, setMetaError] = useState<string | null>(null);
 
-  const [history, setHistory] = useState<TradeHistorySummary | null>(null);
+  const [history, setHistory] = useState<TradeHistorySummary | null>(() => {
+    const seeded = findCachedMeta(rawParam);
+    return seeded ? getCachedTradeHistory(seeded.curveAddress) : getCachedTradeHistory(rawParam);
+  });
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  const resolveAndLoad = useCallback(async (inputAddr: string) => {
+  const abortRef = useRef<AbortController | null>(null);
+
+  const refreshLiveMeta = useCallback(async (inputAddr: string, hadCache: boolean) => {
     if (!/^0x[0-9a-fA-F]{40}$/.test(inputAddr)) {
       setMeta(null);
       setMetaError('Invalid token or curve address.');
-      setLoadingMeta(false);
       return;
     }
 
-    setLoadingMeta(true);
+    setRefreshingMeta(true);
     setMetaError(null);
     try {
-      // Auto-resolve baseToken -> curveAddress via discovery/saved cache first
-      let target = inputAddr;
       const lower = inputAddr.toLowerCase();
-      const snap = getDiscoverySnapshot();
-      const discMatch = snap.launches.find((l) => l.tokenAddress.toLowerCase() === lower);
-      const savedMatch = discMatch
-        ? undefined
-        : readSavedCurves().find((c) => c.tokenAddress.toLowerCase() === lower);
-      if (discMatch) target = discMatch.curveAddress;
-      else if (savedMatch) target = savedMatch.curveAddress;
+      const cached = findCachedMeta(inputAddr);
+      let curveAddr = assertAddress(cached ? cached.curveAddress : inputAddr, 'Curve address');
 
-      // Try verifying directly as curve contract
-      let curveAddr = assertAddress(target, 'Curve address');
       let statusHex: `0x${string}` | null = null;
       try {
-        statusHex = await ethCall(curveAddr, encodeCurveRead('status'), undefined, true);
+        statusHex = await priorityEthCall(curveAddr, encodeCurveRead('status'));
       } catch {
-        // Fallback: trigger discovery once in case user visited a brand-new baseToken URL directly
+        // Fallback only for cold direct baseToken URLs not yet in cache
         const fresh = await discoverGiwaLaunches({ force: false });
         const found = fresh.find((l) => l.tokenAddress.toLowerCase() === lower);
         if (found) {
           curveAddr = found.curveAddress;
-          statusHex = await ethCall(curveAddr, encodeCurveRead('status'), undefined, true);
+          statusHex = await priorityEthCall(curveAddr, encodeCurveRead('status'));
         }
       }
 
       if (!statusHex) {
-        throw new Error('Could not find an active bonding curve for this address.');
+        if (!hadCache) throw new Error('Could not find an active bonding curve for this address.');
+        return;
       }
+
       const status = Number(decodeUint256(statusHex));
       if (!(status === 1 || status === 2 || status === 3)) {
-        throw new Error('This address is not a Liberty bonding curve contract.');
+        if (!hadCache) throw new Error('This address is not a Liberty bonding curve contract.');
+        return;
       }
 
       const [baseTokenHex, quoteResHex, migQuoteHex] = await Promise.all([
-        ethCall(curveAddr, encodeCurveRead('baseToken'), undefined, true),
-        ethCall(curveAddr, encodeCurveRead('quoteReserve'), undefined, true),
-        ethCall(curveAddr, encodeCurveRead('migrationQuoteThreshold'), undefined, true),
+        priorityEthCall(curveAddr, encodeCurveRead('baseToken')),
+        priorityEthCall(curveAddr, encodeCurveRead('quoteReserve')),
+        priorityEthCall(curveAddr, encodeCurveRead('migrationQuoteThreshold')),
       ]);
       const baseToken = decodeAddress(baseTokenHex);
       if (baseToken.toLowerCase() === ZERO_ADDRESS) {
-        throw new Error('Invalid curve baseToken.');
+        if (!hadCache) throw new Error('Invalid curve baseToken.');
+        return;
       }
 
-      let name = 'Token';
-      let symbol = 'TOKEN';
-      let decimals = 9;
-      try {
-        const [symHex, nameHex, decHex] = await Promise.all([
-          ethCall(baseToken, encodeSymbol(), undefined, true),
-          ethCall(baseToken, encodeName(), undefined, true),
-          ethCall(baseToken, encodeDecimals(), undefined, true),
-        ]);
-        const s = decodeString(symHex);
-        const n = decodeString(nameHex);
-        const d = Number(decodeUint256(decHex));
-        if (s) symbol = s;
-        if (n) name = n;
-        if (Number.isInteger(d) && d >= 0 && d <= 18) decimals = d;
-      } catch {
-        // keep safe defaults
+      let name = cached?.name ?? 'Token';
+      let symbol = cached?.symbol ?? 'TOKEN';
+      let decimals = cached?.decimals ?? 9;
+      if (!cached || cached.quoteReserve === 0n) {
+        try {
+          const [symHex, nameHex, decHex] = await Promise.all([
+            priorityEthCall(baseToken, encodeSymbol()),
+            priorityEthCall(baseToken, encodeName()),
+            priorityEthCall(baseToken, encodeDecimals()),
+          ]);
+          const s = decodeString(symHex);
+          const n = decodeString(nameHex);
+          const d = Number(decodeUint256(decHex));
+          if (s) symbol = s;
+          if (n) name = n;
+          if (Number.isInteger(d) && d >= 0 && d <= 18) decimals = d;
+        } catch {
+          // keep cached/safe defaults
+        }
       }
 
       setMeta({
@@ -154,44 +253,68 @@ export default function TokenDetailPage() {
         migrationQuoteThreshold: decodeUint256(migQuoteHex),
       });
     } catch (err) {
-      setMeta(null);
-      setMetaError(err instanceof Error ? err.message : 'Failed to load token details.');
+      if (!hadCache) {
+        setMeta(null);
+        setMetaError(err instanceof Error ? err.message : 'Failed to load token details.');
+      }
     } finally {
-      setLoadingMeta(false);
+      setRefreshingMeta(false);
     }
   }, []);
 
-  const loadTrades = useCallback(async (curveAddr: `0x${string}`) => {
+  const loadTrades = useCallback(async (curveAddr: `0x${string}`, force = false) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setLoadingHistory(true);
     try {
-      const res = await fetchCurveTradeHistory(curveAddr);
-      setHistory(res);
+      const res = await fetchCurveTradeHistory(curveAddr, { force, signal: controller.signal });
+      if (!controller.signal.aborted) {
+        setHistory(res);
+      }
     } catch {
       // keep previous trade history
     } finally {
-      setLoadingHistory(false);
+      if (!controller.signal.aborted) {
+        setLoadingHistory(false);
+      }
     }
   }, []);
 
+  // Re-seed synchronously on navigation & fire metadata + trade history independently in parallel
   useEffect(() => {
-    void resolveAndLoad(rawParam);
-  }, [rawParam, resolveAndLoad]);
+    const cached = findCachedMeta(rawParam);
+    if (cached) {
+      setMeta(cached);
+      setMetaError(null);
+      const cachedHist = getCachedTradeHistory(cached.curveAddress);
+      if (cachedHist) setHistory(cachedHist);
+      void loadTrades(cached.curveAddress, false);
+    }
+    void refreshLiveMeta(rawParam, Boolean(cached));
 
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, [rawParam, refreshLiveMeta, loadTrades]);
+
+  // If cold link resolved a curveAddress that wasn't cached yet, fetch its trades
   useEffect(() => {
-    if (!meta) return;
-    void loadTrades(meta.curveAddress);
-  }, [meta?.curveAddress, loadTrades]);
+    if (!meta || history) return;
+    void loadTrades(meta.curveAddress, false);
+  }, [meta?.curveAddress, history, loadTrades]);
 
-  // Refresh curve metrics + live trade feed right after any swap/tx confirms on this page
+  // Refresh curve metrics + live trade feed right after any swap confirms
   useEffect(() => {
     if (typeof window === 'undefined' || !meta) return;
     const onTxRefresh = () => {
-      void resolveAndLoad(meta.curveAddress);
-      void loadTrades(meta.curveAddress);
+      void refreshLiveMeta(meta.curveAddress, true);
+      void loadTrades(meta.curveAddress, true);
     };
     window.addEventListener(REFRESH_BALANCES_EVENT, onTxRefresh);
     return () => window.removeEventListener(REFRESH_BALANCES_EVENT, onTxRefresh);
-  }, [meta, resolveAndLoad, loadTrades]);
+  }, [meta, refreshLiveMeta, loadTrades]);
 
   const progressPct =
     meta && meta.migrationQuoteThreshold > 0n
@@ -222,26 +345,22 @@ export default function TokenDetailPage() {
         {meta && (
           <button
             type="button"
-            disabled={loadingMeta || loadingHistory}
+            disabled={refreshingMeta || loadingHistory}
             onClick={() => {
-              void resolveAndLoad(meta.curveAddress);
-              void loadTrades(meta.curveAddress);
+              void refreshLiveMeta(meta.curveAddress, true);
+              void loadTrades(meta.curveAddress, true);
             }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-graphite-100 bg-surface px-3 py-1.5 text-xs font-medium text-graphite-700 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loadingMeta || loadingHistory ? 'animate-spin' : ''}`} />
-            Refresh
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshingMeta || loadingHistory ? 'animate-spin' : ''}`} />
+            {refreshingMeta || loadingHistory ? 'Updating…' : 'Refresh'}
           </button>
         )}
       </div>
 
-      {loadingMeta && !meta && (
-        <div className="rounded-xl border border-graphite-100 bg-surface p-10 text-center text-sm text-graphite-500">
-          Loading token market on GIWA Sepolia…
-        </div>
-      )}
+      {!meta && !metaError && <TokenPageSkeleton />}
 
-      {!loadingMeta && metaError && (
+      {!meta && metaError && (
         <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-center text-xs text-red-800">
           {metaError}
         </div>
@@ -249,7 +368,7 @@ export default function TokenDetailPage() {
 
       {meta && (
         <>
-          {/* Top Token Header Bar */}
+          {/* Top Token Header Bar (renders instantly on frame 0!) */}
           <section
             className={`relative overflow-hidden rounded-xl border p-5 ${
               isGraduated ? 'border-emerald-500/40' : 'border-accent-600/35'
@@ -269,10 +388,10 @@ export default function TokenDetailPage() {
                     <span
                       className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
                         isGraduated
-                          ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/30'
+                          ? 'border border-emerald-400/30 bg-emerald-500/20 text-emerald-200'
                           : meta.status === 2
-                            ? 'bg-emerald-400/20 text-emerald-200 border border-emerald-300/30'
-                            : 'bg-violet-500/25 text-violet-100 border border-violet-400/30'
+                            ? 'border border-emerald-300/30 bg-emerald-400/20 text-emerald-200'
+                            : 'border border-violet-400/30 bg-violet-500/25 text-violet-100'
                       }`}
                     >
                       {curveStatusLabel(meta.status)}
@@ -344,10 +463,9 @@ export default function TokenDetailPage() {
                 trades={history?.trades ?? []}
                 currentReserveWei={meta.quoteReserve}
                 migrationThresholdWei={meta.migrationQuoteThreshold}
-                loading={loadingHistory}
+                loading={loadingHistory && !history}
               />
 
-              {/* Bottom Metrics Strip */}
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
                 <div className="rounded-xl border border-graphite-100 bg-surface p-3.5">
                   <div className="text-[11px] text-graphite-500">Reserve (WETH)</div>
@@ -370,36 +488,39 @@ export default function TokenDetailPage() {
                 <div className="rounded-xl border border-graphite-100 bg-surface p-3.5">
                   <div className="text-[11px] text-graphite-500">1h Volume</div>
                   <div dir="ltr" className="mt-1 font-mono text-sm font-semibold text-graphite-900">
-                    {history ? `${formatUnits(history.volume1h, 18, 4)} WETH` : '—'}
+                    {history ? `${formatUnits(history.volume1h, 18, 4)} WETH` : loadingHistory ? '…' : '0 WETH'}
                   </div>
                 </div>
                 <div className="col-span-2 rounded-xl border border-graphite-100 bg-surface p-3.5 sm:col-span-1">
                   <div className="text-[11px] text-graphite-500">24h Volume</div>
                   <div dir="ltr" className="mt-1 font-mono text-sm font-semibold text-graphite-900">
-                    {history ? `${formatUnits(history.volume24h, 18, 4)} WETH` : '—'}
+                    {history ? `${formatUnits(history.volume24h, 18, 4)} WETH` : loadingHistory ? '…' : '0 WETH'}
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Right Column: Compact 1-Click Buy/Sell Panel + Live Trade Feed */}
+            {/* Right Column: Instant 1-Click Buy/Sell Panel + Live Trade Feed */}
             <div className="space-y-4">
               <CurveSwapPanel initialCurveAddress={meta.curveAddress} />
 
-              {/* Recent On-Chain Trades */}
               <section className="space-y-3 rounded-xl border border-graphite-100 bg-surface p-4">
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="text-sm font-semibold text-graphite-900">Recent Trades</h2>
                   <span className="text-[10px] text-graphite-500">
-                    {loadingHistory ? 'Scanning logs…' : `${history?.totalTrades ?? 0} on-chain`}
+                    {loadingHistory ? 'Updating…' : `${history?.totalTrades ?? 0} on-chain`}
                   </span>
                 </div>
 
-                {!history || history.trades.length === 0 ? (
+                {loadingHistory && !history ? (
+                  <div className="space-y-1.5 animate-pulse">
+                    {[0, 1, 2, 3].map((i) => (
+                      <div key={i} className="h-8 rounded-lg border border-graphite-100 bg-canvas" />
+                    ))}
+                  </div>
+                ) : !history || history.trades.length === 0 ? (
                   <p className="rounded-lg border border-graphite-100 bg-canvas p-4 text-center text-xs text-graphite-500">
-                    {loadingHistory
-                      ? 'Fetching recent buys & sells from GIWA Sepolia…'
-                      : 'No WETH transfers recorded in the recent scan window yet.'}
+                    No WETH transfers recorded in the recent scan window yet.
                   </p>
                 ) : (
                   <div className="max-h-[340px] space-y-1.5 overflow-y-auto pe-1">

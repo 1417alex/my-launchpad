@@ -860,3 +860,45 @@ export async function waitForReceipt(
   }
   return null;
 }
+
+
+/**
+ * Priority direct public-RPC `eth_call` that bypasses Discover's serialized FIFO queue
+ * so interactive token pages never stall behind background log scans.
+ */
+export async function priorityEthCall(
+  to: string,
+  data: `0x${string}`,
+  rpcUrl: string = GIWA_SEPOLIA_RPC_URL,
+  timeoutMs = 10_000,
+): Promise<`0x${string}`> {
+  const target = assertAddress(to, 'Contract address');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(rpcUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: Date.now(),
+        method: 'eth_call',
+        params: [{ to: target, data }, 'latest'],
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`RPC HTTP ${res.status}`);
+    }
+    const json = (await res.json()) as { result?: string; error?: { message?: string } };
+    if (json.error) {
+      throw new Error(json.error.message || 'RPC eth_call error');
+    }
+    if (typeof json.result === 'string' && json.result.startsWith('0x')) {
+      return json.result as `0x${string}`;
+    }
+    throw new Error('Malformed eth_call result');
+  } finally {
+    clearTimeout(timer);
+  }
+}

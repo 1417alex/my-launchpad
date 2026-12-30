@@ -2,25 +2,28 @@
  * Client-side on-chain trade history fetcher for Liberty v3.
  *
  * Uses standard ERC-20 WETH `Transfer(address,address,uint256)` logs involving
- * the bonding curve contract via bounded `eth_getLogs` chunks (public RPC safe).
+ * the bonding curve contract via fast direct RPC calls (bypasses Discover's
+ * serialized FIFO queue so token pages load immediately).
  * - Transfer TO curve   => BUY  (trader spent exact WETH)
  * - Transfer FROM curve => SELL (trader received exact WETH)
  */
 
-import { GIWA_SEPOLIA_RPC_URL, GIWA_WETH_ADDRESS, queuedRpcPost } from '@/lib/ammora-onchain-encoder';
+import { GIWA_SEPOLIA_RPC_URL, GIWA_WETH_ADDRESS } from '@/lib/ammora-onchain-encoder';
 
 const TRANSFER_TOPIC =
   '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
-const SCAN_WINDOW_BLOCKS = 25_000n;
-const CHUNK_SIZE = 5_000n;
-const MAX_TRADES = 120;
+const SCAN_WINDOW_BLOCKS = 12_000n;
+const CHUNK_SIZE = 4_000n;
+const MAX_TRADES = 100;
 const APPROX_BLOCK_SECONDS = 2;
+const CACHE_TTL_MS = 30_000;
+const RPC_TIMEOUT_MS = 9_000;
 
 export interface OnChainTrade {
   id: string;
   txHash: `0x${string}`;
   blockNumber: number;
-  timestamp: number; // unix seconds (estimated from latest block when needed)
+  timestamp: number; // unix seconds (estimated from latest block)
   side: 'buy' | 'sell';
   trader: `0x${string}`;
   wethAmount: bigint;
@@ -44,6 +47,16 @@ interface RawLog {
   logIndex?: string;
 }
 
+const historyCache = new Map<string, { ts: number; data: TradeHistorySummary }>();
+
+export function getCachedTradeHistory(curveAddress: string): TradeHistorySummary | null {
+  const key = curveAddress.trim().toLowerCase();
+  const entry = historyCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.ts > CACHE_TTL_MS) return null;
+  return entry.data;
+}
+
 function padTopicAddress(addr: string): `0x${string}` {
   const clean = addr.toLowerCase().replace(/^0x/, '');
   return `0x${clean.padStart(64, '0')}` as `0x${string}`;
@@ -65,9 +78,61 @@ function parseHexBigInt(val: string | undefined): bigint {
   }
 }
 
+async function directRpcPost<T>(
+  method: string,
+  params: unknown[],
+  externalSignal?: AbortSignal,
+): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), RPC_TIMEOUT_MS);
+  const onAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer);
+      throw new Error('Aborted');
+    }
+    externalSignal.addEventListener('abort', onAbort, { once: true });
+  }
+  try {
+    const res = await fetch(GIWA_SEPOLIA_RPC_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: Date.now(),
+        method,
+        params,
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`RPC HTTP ${res.status}`);
+    }
+    const json = (await res.json()) as { result?: T; error?: { message?: string } };
+    if (json.error) {
+      throw new Error(json.error.message || 'RPC error');
+    }
+    return json.result as T;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
 export async function fetchCurveTradeHistory(
   curveAddress: `0x${string}`,
+  options?: { force?: boolean; signal?: AbortSignal },
 ): Promise<TradeHistorySummary> {
+  const cacheKey = curveAddress.toLowerCase();
+  if (!options?.force) {
+    const cached = historyCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts <= CACHE_TTL_MS) {
+      return cached.data;
+    }
+  }
+
   const nowSec = Math.floor(Date.now() / 1000);
   const empty: TradeHistorySummary = {
     trades: [],
@@ -81,13 +146,11 @@ export async function fetchCurveTradeHistory(
   let latestBlock = 0n;
   let latestTimestamp = nowSec;
   try {
-    const blockHex = await queuedRpcPost<string>('eth_blockNumber', [], GIWA_SEPOLIA_RPC_URL);
+    const [blockHex, blockInfo] = await Promise.all([
+      directRpcPost<string>('eth_blockNumber', [], options?.signal),
+      directRpcPost<{ timestamp?: string } | null>('eth_getBlockByNumber', ['latest', false], options?.signal),
+    ]);
     latestBlock = parseHexBigInt(blockHex);
-    const blockInfo = await queuedRpcPost<{ timestamp?: string } | null>(
-      'eth_getBlockByNumber',
-      ['latest', false],
-      GIWA_SEPOLIA_RPC_URL,
-    );
     if (blockInfo?.timestamp) {
       const ts = Number(parseHexBigInt(blockInfo.timestamp));
       if (Number.isFinite(ts) && ts > 0) latestTimestamp = ts;
@@ -96,7 +159,7 @@ export async function fetchCurveTradeHistory(
     return empty;
   }
 
-  if (latestBlock <= 0n) return empty;
+  if (latestBlock <= 0n || options?.signal?.aborted) return empty;
 
   const curveTopic = padTopicAddress(curveAddress);
   const fromFloor = latestBlock > SCAN_WINDOW_BLOCKS ? latestBlock - SCAN_WINDOW_BLOCKS : 0n;
@@ -104,6 +167,7 @@ export async function fetchCurveTradeHistory(
   const seen = new Set<string>();
 
   for (let end = latestBlock; end >= fromFloor; end -= CHUNK_SIZE) {
+    if (options?.signal?.aborted) break;
     const start = end >= CHUNK_SIZE ? end - CHUNK_SIZE + 1n : 0n;
     const clampedStart = start < fromFloor ? fromFloor : start;
     const fromHex = `0x${clampedStart.toString(16)}`;
@@ -113,7 +177,7 @@ export async function fetchCurveTradeHistory(
     let sellsLogs: RawLog[] = [];
     try {
       const [buysRes, sellsRes] = await Promise.all([
-        queuedRpcPost<RawLog[]>(
+        directRpcPost<RawLog[]>(
           'eth_getLogs',
           [
             {
@@ -123,9 +187,9 @@ export async function fetchCurveTradeHistory(
               topics: [TRANSFER_TOPIC, null, curveTopic],
             },
           ],
-          GIWA_SEPOLIA_RPC_URL,
+          options?.signal,
         ),
-        queuedRpcPost<RawLog[]>(
+        directRpcPost<RawLog[]>(
           'eth_getLogs',
           [
             {
@@ -135,13 +199,13 @@ export async function fetchCurveTradeHistory(
               topics: [TRANSFER_TOPIC, curveTopic, null],
             },
           ],
-          GIWA_SEPOLIA_RPC_URL,
+          options?.signal,
         ),
       ]);
       if (Array.isArray(buysRes)) buysLogs = buysRes;
       if (Array.isArray(sellsRes)) sellsLogs = sellsRes;
     } catch {
-      // Skip failing chunk gracefully without discarding already-found trades
+      if (options?.signal?.aborted) break;
     }
 
     const pushLog = (log: RawLog, side: 'buy' | 'sell') => {
@@ -191,7 +255,7 @@ export async function fetchCurveTradeHistory(
     if (tr.timestamp >= cutoff24h) volume24h += tr.wethAmount;
   }
 
-  return {
+  const result: TradeHistorySummary = {
     trades: collected.slice(0, MAX_TRADES),
     totalTrades: collected.length,
     volume1h,
@@ -199,4 +263,9 @@ export async function fetchCurveTradeHistory(
     latestBlock: Number(latestBlock),
     latestTimestamp,
   };
+
+  if (!options?.signal?.aborted) {
+    historyCache.set(cacheKey, { ts: Date.now(), data: result });
+  }
+  return result;
 }
