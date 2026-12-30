@@ -939,10 +939,15 @@ export function CurveSwapPanel({
           : `2 wallet signatures: Approve ${side === 'sell' ? baseSymbol : 'WETH'} → Swap`
       : null;
 
+  const lastEmittedCurveRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (curveInput.trim() && /^0x[0-9a-fA-F]{40}$/.test(curveInput.trim())) {
-      onSelectedCurveChange?.(curveInput.trim());
-    }
+    const trimmed = curveInput.trim();
+    const normalized = trimmed.toLowerCase();
+    if (!trimmed || !/^0x[0-9a-fA-F]{40}$/.test(trimmed)) return;
+    if (lastEmittedCurveRef.current === normalized) return;
+    lastEmittedCurveRef.current = normalized;
+    onSelectedCurveChange?.(trimmed);
   }, [curveInput, onSelectedCurveChange]);
 
   return (
@@ -1007,10 +1012,10 @@ export function CurveSwapPanel({
         </div>
       )}
 
-      <div className="space-y-2">
-        <div className="flex items-end gap-2">
-          <label className="min-w-0 flex-1 space-y-1">
-            <span className="text-[11px] font-medium text-graphite-600">Select Token / Curve</span>
+      <div className="space-y-2.5">
+        <div className="flex items-end gap-2.5">
+          <label className="min-w-0 flex-1 space-y-1.5">
+            <span className="text-xs font-medium text-graphite-600">Select Token / Curve</span>
             <select
               value={
                 savedCurves.some((c) => c.curveAddress.toLowerCase() === curveInput.trim().toLowerCase())
@@ -1026,7 +1031,7 @@ export function CurveSwapPanel({
                   setStatusMsg(null);
                 }
               }}
-              className="w-full rounded-lg border border-graphite-100 bg-canvas px-2.5 py-2 font-mono text-[11px] text-graphite-900 focus:border-accent-600 focus:outline-none"
+              className="min-h-[42px] w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 font-mono text-xs text-graphite-900 focus:border-accent-600 focus:outline-none"
             >
               {savedCurves.length === 0 ? (
                 <option value="">{discovering ? 'Discovering live launches…' : 'No live curves found yet'}</option>
@@ -1046,15 +1051,15 @@ export function CurveSwapPanel({
             disabled={discovering}
             onClick={() => void runDiscovery(true)}
             title="Rescan GIWA Sepolia factory logs"
-            className="inline-flex h-[34px] shrink-0 items-center gap-1 rounded-lg border border-graphite-100 bg-canvas px-2.5 text-[11px] font-medium text-graphite-700 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
+            className="inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-lg border border-graphite-100 bg-canvas px-3.5 text-xs font-medium text-graphite-700 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${discovering ? 'animate-spin' : ''}`} />
             Refresh
           </button>
         </div>
 
-        <label className="block space-y-1">
-          <span className="text-[11px] font-medium text-graphite-600">{t.swap.customCurveLabel}</span>
+        <label className="block space-y-1.5">
+          <span className="text-xs font-medium text-graphite-600">{t.swap.customCurveLabel}</span>
           <input
             type="text"
             dir="ltr"
@@ -1067,7 +1072,7 @@ export function CurveSwapPanel({
               setStatusMsg(null);
             }}
             placeholder={t.swap.customCurvePlaceholder}
-            className="w-full rounded-lg border border-graphite-100 bg-canvas px-2.5 py-2 font-mono text-[11px] text-graphite-900 focus:border-accent-600 focus:outline-none"
+            className="min-h-[42px] w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 font-mono text-xs text-graphite-900 focus:border-accent-600 focus:outline-none"
           />
         </label>
 

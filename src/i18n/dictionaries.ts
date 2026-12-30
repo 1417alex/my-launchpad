@@ -12,6 +12,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       docs: 'How It Works',
       sectionTitle: 'Terminal',
       linksTitle: 'Links',
+      creatorXLabel: 'X · Creator @1417_Paradigma',
     },
     header: {
       network: 'GIWA Sepolia · Chain 91342',
@@ -126,6 +127,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       docs: 'Как это работает',
       sectionTitle: 'Терминал',
       linksTitle: 'Ссылки',
+      creatorXLabel: 'X (Автор) · @1417_Paradigma',
     },
     header: {
       network: 'GIWA Sepolia · Сеть 91342',
@@ -222,6 +224,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       docs: '使用说明',
       sectionTitle: '交易终端',
       linksTitle: '链接',
+      creatorXLabel: 'X (作者) · @1417_Paradigma',
     },
     header: {
       network: 'GIWA Sepolia · 链 91342',
@@ -318,6 +321,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       docs: '사용 방법',
       sectionTitle: '터미널',
       linksTitle: '링크',
+      creatorXLabel: 'X (제작자) · @1417_Paradigma',
     },
     header: {
       network: 'GIWA Sepolia · 체인 91342',
@@ -414,6 +418,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       docs: '使い方',
       sectionTitle: 'ターミナル',
       linksTitle: 'リンク',
+      creatorXLabel: 'X (作成者) · @1417_Paradigma',
     },
     header: {
       network: 'GIWA Sepolia · チェーン 91342',
@@ -510,6 +515,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       docs: 'كيف يعمل',
       sectionTitle: 'المحطة',
       linksTitle: 'روابط',
+      creatorXLabel: 'X (المطوّر) · @1417_Paradigma',
     },
     header: {
       network: 'GIWA Sepolia · الشبكة 91342',
@@ -606,6 +612,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       docs: 'Cómo funciona',
       sectionTitle: 'Terminal',
       linksTitle: 'Enlaces',
+      creatorXLabel: 'X (Creador) · @1417_Paradigma',
     },
     header: {
       network: 'GIWA Sepolia · Red 91342',
@@ -702,6 +709,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       docs: 'Como funciona',
       sectionTitle: 'Terminal',
       linksTitle: 'Links',
+      creatorXLabel: 'X (Criador) · @1417_Paradigma',
     },
     header: {
       network: 'GIWA Sepolia · Rede 91342',

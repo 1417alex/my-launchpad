@@ -44,7 +44,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   ];
 
   const socialItems = [
-    BRAND_CONFIG.twitterUrl ? { label: 'X / Twitter', href: BRAND_CONFIG.twitterUrl } : null,
+    BRAND_CONFIG.twitterUrl ? { label: t.nav.creatorXLabel, href: BRAND_CONFIG.twitterUrl } : null,
     BRAND_CONFIG.telegramUrl ? { label: 'Telegram', href: BRAND_CONFIG.telegramUrl } : null,
     BRAND_CONFIG.discordUrl ? { label: 'Discord', href: BRAND_CONFIG.discordUrl } : null,
     BRAND_CONFIG.websiteUrl ? { label: 'Website', href: BRAND_CONFIG.websiteUrl } : null,
@@ -156,11 +156,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     <a
                       href={link.href}
                       target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 text-xs sm:text-sm text-graphite-500 transition hover:text-accent-600"
+                      rel="noopener noreferrer"
+                      title={link.label}
+                      className="flex max-w-full items-center gap-1.5 text-xs sm:text-sm text-graphite-500 transition hover:text-accent-600"
                     >
-                      <span>{link.label}</span>
-                      <ExternalLink className="h-3.5 w-3.5" />
+                      <span className="truncate">{link.label}</span>
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0" />
                     </a>
                   </li>
                 ))}
@@ -183,10 +184,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <a
                 href={BRAND_CONFIG.twitterUrl}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="hover:text-accent-600"
               >
-                {BRAND_CONFIG.twitterHandle || 'X'}
+                {t.nav.creatorXLabel}
               </a>
             )}
             <Link href="/docs" className="hover:text-accent-600">

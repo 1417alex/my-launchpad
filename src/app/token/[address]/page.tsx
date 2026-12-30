@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import {
   ArrowLeft,
   Check,
@@ -136,7 +136,7 @@ function TokenPageSkeleton() {
       </div>
 
       {/* 2-column skeleton */}
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1fr_410px]">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_400px] xl:grid-cols-[minmax(0,1fr)_460px]">
         <div className="space-y-4">
           <div className="h-[360px] rounded-xl border border-graphite-100 bg-surface" />
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
@@ -156,7 +156,9 @@ function TokenPageSkeleton() {
 
 export default function TokenDetailPage() {
   const params = useParams();
+  const router = useRouter();
   const rawParam = typeof params?.address === 'string' ? params.address.trim() : '';
+  const lastNavigatedRef = useRef<string | null>(null);
 
   // Frame-0 instant synchronous seed from Discover snapshot / localStorage cache
   const [meta, setMeta] = useState<TokenPageMeta | null>(() => findCachedMeta(rawParam));
@@ -171,6 +173,32 @@ export default function TokenDetailPage() {
   const [copied, setCopied] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    lastNavigatedRef.current = null;
+  }, [rawParam]);
+
+  const handleSelectedCurveChange = useCallback(
+    (nextCurveAddress: string) => {
+      const trimmed = nextCurveAddress.trim();
+      const normalizedNext = trimmed.toLowerCase();
+      if (!normalizedNext || !/^0x[0-9a-f]{40}$/.test(normalizedNext)) return;
+      const currentUrl = rawParam.toLowerCase();
+      const currentCurve = meta?.curveAddress.toLowerCase();
+      const currentBase = meta?.baseToken.toLowerCase();
+      if (
+        normalizedNext === currentUrl ||
+        (currentCurve && normalizedNext === currentCurve) ||
+        (currentBase && normalizedNext === currentBase)
+      ) {
+        return;
+      }
+      if (lastNavigatedRef.current === normalizedNext) return;
+      lastNavigatedRef.current = normalizedNext;
+      router.push(`/token/${trimmed}`);
+    },
+    [rawParam, meta?.curveAddress, meta?.baseToken, router],
+  );
 
   const refreshLiveMeta = useCallback(async (inputAddr: string, hadCache: boolean) => {
     if (!/^0x[0-9a-fA-F]{40}$/.test(inputAddr)) {
@@ -333,7 +361,7 @@ export default function TokenDetailPage() {
     : '#';
 
   return (
-    <div className="space-y-5">
+    <div className="w-full max-w-[1680px] space-y-5">
       <div className="flex items-center justify-between gap-3">
         <Link
           href="/"
@@ -456,7 +484,7 @@ export default function TokenDetailPage() {
           </section>
 
           {/* Main 2-Column Trading Terminal Layout */}
-          <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1fr_410px]">
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_400px] xl:grid-cols-[minmax(0,1fr)_460px]">
             {/* Left Column: Interactive On-Chain Chart + Metrics Strip */}
             <div className="space-y-4">
               <TokenPriceChart
@@ -502,7 +530,11 @@ export default function TokenDetailPage() {
 
             {/* Right Column: Instant 1-Click Buy/Sell Panel + Live Trade Feed */}
             <div className="space-y-4">
-              <CurveSwapPanel initialCurveAddress={meta.curveAddress} />
+              <CurveSwapPanel
+                key={meta.curveAddress.toLowerCase()}
+                initialCurveAddress={meta.curveAddress}
+                onSelectedCurveChange={handleSelectedCurveChange}
+              />
 
               <section className="space-y-3 rounded-xl border border-graphite-100 bg-surface p-4">
                 <div className="flex items-center justify-between gap-2">

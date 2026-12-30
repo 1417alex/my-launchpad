@@ -636,9 +636,9 @@ export function LiveLaunchesStrip() {
             </div>
             <p className="text-xs text-graphite-500">{t.discover.xCommunityDesc}</p>
             <a
-              href={BRAND_CONFIG.twitterUrl || 'https://x.com'}
+              href={BRAND_CONFIG.twitterUrl || 'https://x.com/1417_Paradigma'}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent-600 px-3.5 py-2.5 text-xs font-medium text-white transition hover:bg-accent-500"
             >
               {t.discover.followOnX}
