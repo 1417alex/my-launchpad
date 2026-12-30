@@ -26,7 +26,7 @@ import {
   encodeCurveRead,
   ethCall,
 } from '@/lib/ammora-onchain-encoder';
-import { upsertSavedCurve } from '@/lib/launched-tokens';
+import { recordCreatedCurve, upsertSavedCurve } from '@/lib/launched-tokens';
 import { getEthereumProvider, shortAddress } from '@/lib/wallet';
 import type { MediaAssetMetadata } from '@/types/launchpad';
 
@@ -280,6 +280,17 @@ export default function CreateTokenPage() {
           symbol: found.symbol,
           name: name.trim(),
           status: found.status,
+          creator: address ?? undefined,
+          configId: effectiveConfigId || undefined,
+        });
+        recordCreatedCurve({
+          curveAddress: found.curveAddress,
+          tokenAddress: found.tokenAddress,
+          symbol: found.symbol,
+          name: name.trim(),
+          status: found.status,
+          creator: address ?? undefined,
+          configId: effectiveConfigId || undefined,
         });
         setVerifiedLaunch(found);
         setLaunchStatus(

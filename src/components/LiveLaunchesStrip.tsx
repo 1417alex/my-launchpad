@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { MiniSparkline, TokenAvatar } from '@/components/TokenVisuals';
 import { BRAND_CONFIG } from '@/config/brand';
+import { AMMORA_DEPLOYMENT_PROFILE } from '@/config/chain';
 import { formatUnits } from '@/lib/ammora-onchain-encoder';
 import {
   discoverGiwaLaunches,
@@ -24,7 +25,7 @@ import { buildShareOnXUrl } from '@/lib/social';
 import { shortAddress } from '@/lib/wallet';
 import { useI18n } from '@/i18n/I18nProvider';
 import { useWallet } from '@/components/WalletProvider';
-import { readSavedCurves } from '@/lib/launched-tokens';
+import { readMyCreatedCurves, type SavedCurveEntry } from '@/lib/launched-tokens';
 
 type SourceFilter = 'all' | 'liberty' | 'mine';
 type StatusFilter = 'all' | 'active' | 'near' | 'migrated';
@@ -44,7 +45,7 @@ export function LiveLaunchesStrip() {
   const { address } = useWallet();
   const [launches, setLaunches] = useState<DiscoveredLaunch[]>([]);
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
-  const [savedAddresses, setSavedAddresses] = useState<Set<string>>(() => new Set());
+  const [createdEntries, setCreatedEntries] = useState<SavedCurveEntry[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [scannedBlocks, setScannedBlocks] = useState<number>(0);
@@ -67,10 +68,63 @@ export function LiveLaunchesStrip() {
       setError(snapshot.error);
       setScannedBlocks(snapshot.scannedBlocks);
     });
-    setSavedAddresses(new Set(readSavedCurves().map((c) => c.curveAddress.toLowerCase())));
+    setCreatedEntries(readMyCreatedCurves());
     triggerRefresh(false);
     return unsubscribe;
   }, [triggerRefresh]);
+
+  const libertyPinnedSet = useMemo(
+    () => new Set(BRAND_CONFIG.pinnedCurves.map((c) => c.curveAddress.toLowerCase())),
+    [],
+  );
+
+  const libertyConfigId = (AMMORA_DEPLOYMENT_PROFILE.configId || '288').trim();
+
+  const createdByCurveMap = useMemo(() => {
+    const map = new Map<string, SavedCurveEntry>();
+    for (const entry of createdEntries) {
+      map.set(entry.curveAddress.toLowerCase(), entry);
+    }
+    return map;
+  }, [createdEntries]);
+
+  const isLibertyLaunch = useCallback(
+    (item: DiscoveredLaunch): boolean => {
+      if (item.configId && item.configId.trim() === libertyConfigId) return true;
+      const addrLower = item.curveAddress.toLowerCase();
+      if (libertyPinnedSet.has(addrLower)) return true;
+      const local = createdByCurveMap.get(addrLower);
+      if (local && (!local.configId || local.configId.trim() === libertyConfigId)) return true;
+      return false;
+    },
+    [libertyConfigId, libertyPinnedSet, createdByCurveMap],
+  );
+
+  const isMyLaunch = useCallback(
+    (item: DiscoveredLaunch): boolean => {
+      const walletLower = address?.trim().toLowerCase();
+      if (walletLower && item.creator && item.creator.toLowerCase() === walletLower) return true;
+      const local = createdByCurveMap.get(item.curveAddress.toLowerCase());
+      if (!local) return false;
+      if (walletLower && local.creator) {
+        return local.creator.toLowerCase() === walletLower;
+      }
+      return true;
+    },
+    [address, createdByCurveMap],
+  );
+
+  const sourceBuckets = useMemo(() => {
+    const liberty = launches.filter(isLibertyLaunch);
+    const mine = launches.filter(isMyLaunch);
+    return {
+      all: launches,
+      liberty,
+      mine,
+    };
+  }, [launches, isLibertyLaunch, isMyLaunch]);
+
+  const sourceLaunches = sourceBuckets[sourceFilter];
 
   const stats = useMemo(() => {
     let activeCount = 0;
@@ -78,7 +132,7 @@ export function LiveLaunchesStrip() {
     let nearCount = 0;
     let migratedCount = 0;
     let totalReserve = 0n;
-    for (const item of launches) {
+    for (const item of sourceLaunches) {
       const pct = progressFor(item);
       if (item.status === 1) activeCount++;
       else if (item.status === 2) readyCount++;
@@ -87,30 +141,18 @@ export function LiveLaunchesStrip() {
       totalReserve += BigInt(item.quoteReserve || '0');
     }
     return {
-      total: launches.length,
+      total: sourceLaunches.length,
       activeCount,
       readyCount,
       nearCount,
       migratedCount,
       totalReserve,
     };
-  }, [launches]);
-
-  const libertyPinnedSet = useMemo(
-    () => new Set(BRAND_CONFIG.pinnedCurves.map((c) => c.curveAddress.toLowerCase())),
-    [],
-  );
+  }, [sourceLaunches]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const list = launches.filter((item) => {
-      const addrLower = item.curveAddress.toLowerCase();
-      if (sourceFilter === 'liberty' && !libertyPinnedSet.has(addrLower) && !savedAddresses.has(addrLower)) {
-        return false;
-      }
-      if (sourceFilter === 'mine' && !savedAddresses.has(addrLower)) {
-        return false;
-      }
+    const list = sourceLaunches.filter((item) => {
       if (filter === 'active' && item.status !== 1) return false;
       if (filter === 'near' && (item.status === 3 || (progressFor(item) < 50 && item.status !== 2))) return false;
       if (filter === 'migrated' && item.status !== 3) return false;
@@ -136,7 +178,7 @@ export function LiveLaunchesStrip() {
       if (rb < ra) return -1;
       return b.blockNumber - a.blockNumber;
     });
-  }, [launches, search, filter, sortBy, sourceFilter, libertyPinnedSet, savedAddresses]);
+  }, [sourceLaunches, search, filter, sortBy]);
 
   const leaderboard = useMemo(() => {
     return [...launches]
@@ -232,28 +274,40 @@ export function LiveLaunchesStrip() {
             </button>
           </div>
 
-          {/* Compact Source Toggle: All Ammora / Liberty Only / My Tokens */}
-          <div className="flex flex-wrap items-center gap-1.5">
+          {/* Prominent Segmented Source Tab Bar */}
+          <div className="grid w-full grid-cols-1 gap-1.5 rounded-xl border border-graphite-100 bg-canvas p-1.5 sm:inline-flex sm:w-auto">
             {(
               [
-                ['all', t.discover.sourceAll],
-                ['liberty', t.discover.sourceLiberty],
-                ['mine', t.discover.sourceMine],
+                ['all', t.discover.sourceAll, sourceBuckets.all.length],
+                ['liberty', t.discover.sourceLiberty, sourceBuckets.liberty.length],
+                ['mine', t.discover.sourceMine, sourceBuckets.mine.length],
               ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setSourceFilter(key)}
-                className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
-                  sourceFilter === key
-                    ? 'bg-accent-50 text-accent-600 ring-1 ring-accent-100'
-                    : 'text-graphite-500 hover:bg-canvas hover:text-graphite-900'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+            ).map(([key, label, count]) => {
+              const active = sourceFilter === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setSourceFilter(key)}
+                  className={`inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition ${
+                    active
+                      ? 'bg-surface text-accent-600 shadow-sm ring-1 ring-accent-100'
+                      : 'text-graphite-500 hover:bg-surface/60 hover:text-graphite-900'
+                  }`}
+                >
+                  <span>{label}</span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 font-mono text-[11px] ${
+                      active
+                        ? 'bg-accent-50 text-accent-600'
+                        : 'bg-graphite-100 text-graphite-500'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
           </div>
 
           {/* Filter Tabs + Sort + Grid/List + 3x/4x Density */}
