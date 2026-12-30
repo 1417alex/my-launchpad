@@ -15,6 +15,7 @@ import { getExplorerAddressUrl, getExplorerTxUrl } from '@/config/chain';
 import {
   AMMORA_GIWA_YIELD_VAULT_FACTORY,
   GIWA_WETH_ADDRESS,
+  SELECTORS,
   assertAddress,
   decodeAddress,
   decodeRevertReason,
@@ -187,9 +188,9 @@ export default function StakingPage() {
       try {
         const vaultAddr = assertAddress(trimmed, 'Vault address');
         const [assetHex, totalHex, idleHex, shareDecHex] = await Promise.all([
-          ethCall(vaultAddr, encodeAYVaultRead('asset'), undefined, true),
-          ethCall(vaultAddr, encodeAYVaultRead('totalAssets'), undefined, true),
-          ethCall(vaultAddr, encodeAYVaultRead('idleAssets'), undefined, true),
+          ethCall(vaultAddr, encodeAYVaultRead(SELECTORS.ayVaultAsset), undefined, true),
+          ethCall(vaultAddr, encodeAYVaultRead(SELECTORS.ayVaultTotalAssets), undefined, true),
+          ethCall(vaultAddr, encodeAYVaultRead(SELECTORS.ayVaultIdleAssets), undefined, true),
           ethCall(vaultAddr, encodeDecimals(), undefined, true),
         ]);
 
@@ -741,8 +742,8 @@ export default function StakingPage() {
         guardian: address,
         feeRecipient: address,
         performanceFeeBps,
-        unlockDurationSeconds,
-        salt,
+        unlockSeconds: unlockDurationSeconds,
+        saltHex32: salt,
       });
 
       const hash = (await provider.request({
