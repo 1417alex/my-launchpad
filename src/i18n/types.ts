@@ -111,6 +111,9 @@ export interface TranslationDict {
     openFullTerminal: string;
     topActiveCurves: string;
     graduationProgress: string;
+    maxBuyLabel: string;
+    setMaxBtn: string;
+    setAmountBtn: string;
   };
   create: {
     title: string;

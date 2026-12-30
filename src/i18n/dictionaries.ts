@@ -95,6 +95,9 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       openFullTerminal: 'Open Full Terminal',
       topActiveCurves: 'Top Active Curves',
       graduationProgress: 'Graduation progress',
+      maxBuyLabel: 'Max buy',
+      setMaxBtn: 'Set max',
+      setAmountBtn: 'Set',
     },
     create: {
       title: 'Create Token',
@@ -254,6 +257,9 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       openFullTerminal: 'Открыть терминал',
       topActiveCurves: 'Топ активных кривых',
       graduationProgress: 'Прогресс миграции',
+      maxBuyLabel: 'Макс. покупка',
+      setMaxBtn: 'Подставить макс.',
+      setAmountBtn: 'Подставить',
     },
     create: {
       title: 'Создать токен',
@@ -395,6 +401,9 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       openFullTerminal: '打开完整终端',
       topActiveCurves: '热门活跃曲线',
       graduationProgress: '毕业进度',
+      maxBuyLabel: '最大买入',
+      setMaxBtn: '填入最大',
+      setAmountBtn: '填入',
     },
     create: {
       title: '创建代币',
@@ -536,6 +545,9 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       openFullTerminal: '전체 터미널 열기',
       topActiveCurves: '인기 활성 커브',
       graduationProgress: '졸업 진행률',
+      maxBuyLabel: '최대 매수',
+      setMaxBtn: '최대 입력',
+      setAmountBtn: '적용',
     },
     create: {
       title: '토큰 생성',
@@ -677,6 +689,9 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       openFullTerminal: 'フルターミナルを開く',
       topActiveCurves: '人気のアクティブカーブ',
       graduationProgress: '卒業進捗',
+      maxBuyLabel: '最大購入',
+      setMaxBtn: '最大を入力',
+      setAmountBtn: '入力',
     },
     create: {
       title: 'トークン作成',
@@ -818,6 +833,9 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       openFullTerminal: 'فتح المنصة الكاملة',
       topActiveCurves: 'أفضل المنحنيات النشطة',
       graduationProgress: 'تقدم التخرج',
+      maxBuyLabel: 'الحد الأقصى للشراء',
+      setMaxBtn: 'تعيين الحد الأقصى',
+      setAmountBtn: 'تعيين',
     },
     create: {
       title: 'إنشاء رمز',
@@ -959,6 +977,9 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       openFullTerminal: 'Abrir terminal completo',
       topActiveCurves: 'Mejores curvas activas',
       graduationProgress: 'Progreso de graduación',
+      maxBuyLabel: 'Compra máx.',
+      setMaxBtn: 'Usar máx.',
+      setAmountBtn: 'Aplicar',
     },
     create: {
       title: 'Crear Token',
@@ -1100,6 +1121,9 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       openFullTerminal: 'Abrir terminal completo',
       topActiveCurves: 'Principais curvas ativas',
       graduationProgress: 'Progresso de graduação',
+      maxBuyLabel: 'Compra máx.',
+      setMaxBtn: 'Usar máx.',
+      setAmountBtn: 'Aplicar',
     },
     create: {
       title: 'Criar Token',

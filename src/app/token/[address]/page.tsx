@@ -28,6 +28,7 @@ import {
   encodeName,
   encodeSymbol,
   formatUnits,
+  formatWethReserve,
   priorityEthCall,
 } from '@/lib/ammora-onchain-encoder';
 import { discoverGiwaLaunches, getDiscoverySnapshot } from '@/lib/discover-giwa-launches';
@@ -359,7 +360,7 @@ export default function TokenDetailPage() {
   const isGraduated = meta?.status === 3;
   const shareHref = meta
     ? buildShareOnXUrl({
-        text: `Trading $${meta.symbol} (${meta.name}) on ${BRAND_CONFIG.name} (GIWA Sepolia)! Reserve: ${formatUnits(meta.quoteReserve, 18, 4)} WETH (${progressPct.toFixed(1)}%).`,
+        text: `Trading $${meta.symbol} (${meta.name}) on ${BRAND_CONFIG.name} (GIWA Sepolia)! Reserve: ${formatWethReserve(meta.quoteReserve)} WETH (${progressPct.toFixed(1)}%).`,
         url: typeof window !== 'undefined' ? `${window.location.origin}/token/${meta.curveAddress}` : undefined,
       })
     : '#';
@@ -472,7 +473,7 @@ export default function TokenDetailPage() {
                 <div>
                   <div className="token-card-muted text-[11px]">{t.token.reserveLabel}</div>
                   <div dir="ltr" className="font-mono text-lg font-bold">
-                    {formatUnits(meta.quoteReserve, 18, 4)} WETH
+                    {formatWethReserve(meta.quoteReserve)} WETH
                   </div>
                 </div>
                 <div>
@@ -506,7 +507,7 @@ export default function TokenDetailPage() {
                 <div className="rounded-xl border border-graphite-100 bg-surface p-3.5">
                   <div className="text-[11px] text-graphite-500">{t.token.reserveLabel} (WETH)</div>
                   <div dir="ltr" className="mt-1 font-mono text-sm font-semibold text-graphite-900">
-                    {formatUnits(meta.quoteReserve, 18, 4)}
+                    {formatWethReserve(meta.quoteReserve)}
                   </div>
                 </div>
                 <div className="rounded-xl border border-graphite-100 bg-surface p-3.5">

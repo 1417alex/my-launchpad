@@ -15,7 +15,7 @@ import {
 import { MiniSparkline, TokenAvatar } from '@/components/TokenVisuals';
 import { BRAND_CONFIG } from '@/config/brand';
 import { AMMORA_DEPLOYMENT_PROFILE } from '@/config/chain';
-import { formatUnits } from '@/lib/ammora-onchain-encoder';
+import { formatWethReserve } from '@/lib/ammora-onchain-encoder';
 import {
   discoverByCreator,
   discoverGiwaLaunches,
@@ -296,7 +296,7 @@ export function LiveLaunchesStrip() {
         <div className="col-span-2 rounded-xl border border-graphite-100 bg-surface p-4 sm:col-span-1 lg:p-5">
           <div className="text-xs text-graphite-500">{t.discover.statTotalReserve}</div>
           <div dir="ltr" className="mt-1.5 font-mono text-xl font-semibold text-graphite-900 xl:text-2xl">
-            {formatUnits(stats.totalReserve, 18, 4)} WETH
+            {formatWethReserve(stats.totalReserve)} WETH
           </div>
         </div>
       </div>
@@ -561,7 +561,7 @@ export function LiveLaunchesStrip() {
                 const isGraduated = item.status === 3;
                 const badge = statusBadge(item.status);
                 const shareHref = buildShareOnXUrl({
-                  text: `Trading $${item.symbol} (${item.name}) on ${BRAND_CONFIG.name} (GIWA Sepolia)! Reserve: ${formatUnits(reserve, 18, 4)} WETH (${pct.toFixed(1)}%).`,
+                  text: `Trading $${item.symbol} (${item.name}) on ${BRAND_CONFIG.name} (GIWA Sepolia)! Reserve: ${formatWethReserve(reserve)} WETH (${pct.toFixed(1)}%).`,
                   url:
                     typeof window !== 'undefined'
                       ? `${window.location.origin}/token/${item.curveAddress}`
@@ -621,7 +621,7 @@ export function LiveLaunchesStrip() {
                           <div>
                             <div className="token-card-muted text-[10px]">{t.discover.reserveLabel}</div>
                             <div dir="ltr" className="token-card-value font-mono text-sm font-bold">
-                              {formatUnits(reserve, 18, 4)} WETH
+                              {formatWethReserve(reserve)} WETH
                             </div>
                           </div>
                           <MiniSparkline
@@ -733,7 +733,7 @@ export function LiveLaunchesStrip() {
                           </span>
                         </td>
                         <td dir="ltr" className="px-3.5 py-2.5 font-mono font-semibold text-graphite-900">
-                          {formatUnits(reserve, 18, 4)} WETH
+                          {formatWethReserve(reserve)} WETH
                         </td>
                         <td dir="ltr" className="px-3.5 py-2.5">
                           <div className="flex items-center gap-2">
@@ -853,7 +853,7 @@ export function LiveLaunchesStrip() {
                       </Link>
                     </div>
                     <span dir="ltr" className="shrink-0 font-mono text-[10px] text-graphite-700">
-                      {formatUnits(BigInt(item.quoteReserve || '0'), 18, 4)} WETH
+                      {formatWethReserve(BigInt(item.quoteReserve || '0'))} WETH
                     </span>
                   </li>
                 ))}

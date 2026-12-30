@@ -551,6 +551,29 @@ export function formatUnits(value: bigint, decimals: number, maxFractionDigits =
   return `${negative ? '-' : ''}${whole.toString()}${fracStr ? `.${fracStr}` : ''}`;
 }
 
+/**
+ * Formats a WETH reserve (18 decimals) without silently truncating small non-zero
+ * testnet balances to "0". Shows up to 4 decimals for >= 0.0001 WETH, and keeps
+ * up to 3 significant digits for smaller non-zero reserves (max 12 decimals).
+ */
+export function formatWethReserve(value: bigint): string {
+  if (value === 0n) return '0';
+  const negative = value < 0n;
+  const abs = negative ? -value : value;
+  const base = 10n ** 18n;
+  const whole = abs / base;
+  if (whole > 0n || abs >= 10n ** 14n) {
+    return formatUnits(value, 18, 4);
+  }
+  const padded = (abs % base).toString().padStart(18, '0');
+  const firstNonZero = padded.search(/[1-9]/);
+  if (firstNonZero < 0) return '0';
+  const cut = Math.min(18, firstNonZero + 3);
+  const trimmed = padded.slice(0, cut).replace(/0+$/, '');
+  if (!trimmed) return '<0.00000001';
+  return `${negative ? '-' : ''}0.${trimmed}`;
+}
+
 export function curveStatusLabel(status: number): string {
   if (status === 1) return 'Active';
   if (status === 2) return 'ReadyToMigrate';

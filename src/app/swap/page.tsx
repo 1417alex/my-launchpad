@@ -7,7 +7,7 @@ import { ArrowRight, ExternalLink, Share2, TrendingUp } from 'lucide-react';
 import { BRAND_CONFIG } from '@/config/brand';
 import { CurveSwapPanel } from '@/components/CurveSwapPanel';
 import { MiniSparkline, TokenAvatar } from '@/components/TokenVisuals';
-import { curveStatusLabel, formatUnits } from '@/lib/ammora-onchain-encoder';
+import { curveStatusLabel, formatWethReserve } from '@/lib/ammora-onchain-encoder';
 import {
   discoverGiwaLaunches,
   subscribeDiscoveryState,
@@ -158,7 +158,7 @@ function SwapContent() {
                 <div>
                   <div className="token-card-muted text-[11px]">{t.swap.reserveThreshold}</div>
                   <div dir="ltr" className="token-card-value font-mono text-sm font-bold">
-                    {formatUnits(activeReserve, 18, 4)} / {formatUnits(activeThreshold, 18, 4)} WETH
+                    {formatWethReserve(activeReserve)} / {formatWethReserve(activeThreshold)} WETH
                   </div>
                 </div>
                 <MiniSparkline
@@ -261,7 +261,7 @@ function SwapContent() {
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] font-semibold text-graphite-800">
-                        <span dir="ltr">{formatUnits(res, 18, 4)} WETH</span>
+                        <span dir="ltr">{formatWethReserve(res)} WETH</span>
                         <ArrowRight className="h-3 w-3 text-graphite-400" />
                       </div>
                     </button>

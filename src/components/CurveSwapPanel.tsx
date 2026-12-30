@@ -1013,6 +1013,37 @@ export function CurveSwapPanel({
       : null;
 
   const isMigrated = curveInfo?.status === 3;
+  const remainingBuyWei =
+    curveInfo && curveInfo.migrationQuoteThreshold > curveInfo.quoteReserve
+      ? curveInfo.migrationQuoteThreshold - curveInfo.quoteReserve
+      : 0n;
+  const remainingBuyStr = remainingBuyWei > 0n ? formatUnits(remainingBuyWei, 18, 18) : '0';
+
+  const activeInputDec = side === 'sell' ? baseDecimals : 18;
+  const activeInputSym = side === 'sell' ? baseSymbol : 'WETH';
+  let parsedInputForMax = 0n;
+  try {
+    parsedInputForMax = parseUnits(amountInput, activeInputDec);
+  } catch {
+    parsedInputForMax = 0n;
+  }
+  const exactMaxFillableWei =
+    quoteResult && quoteResult.amountLeft > 0n && parsedInputForMax > quoteResult.amountLeft
+      ? parsedInputForMax - quoteResult.amountLeft
+      : 0n;
+  const exactMaxFillableStr =
+    exactMaxFillableWei > 0n
+      ? formatUnits(exactMaxFillableWei, activeInputDec, activeInputDec)
+      : '';
+
+  const applyExactAmount = (valStr: string) => {
+    if (!curveInfo || !valStr) return;
+    setAmountInput(valStr);
+    setQuoteResult(null);
+    setErrorMsg(null);
+    void fetchQuote(curveInfo, side, valStr, true);
+  };
+
   const dropdownCurves = savedCurves.filter((c) => {
     const isCurrent = c.curveAddress.toLowerCase() === curveInput.trim().toLowerCase();
     return c.status === 1 || isCurrent;
@@ -1182,33 +1213,29 @@ export function CurveSwapPanel({
                 {curveInfo.baseSymbol}: {shortAddress(curveInfo.baseToken)}
               </a>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
+            <div className="font-mono text-[11px]">
               <span>
                 {t.swap.reserveThreshold}:{' '}
                 <strong>
-                  {formatUnits(curveInfo.quoteReserve, 18, 10)} /{' '}
-                  {formatUnits(curveInfo.migrationQuoteThreshold, 18, 10)} WETH
+                  {formatUnits(curveInfo.quoteReserve, 18, 18)} /{' '}
+                  {formatUnits(curveInfo.migrationQuoteThreshold, 18, 18)} WETH
                 </strong>
               </span>
-              {side === 'buy' && curveInfo.status === 1 && (
+            </div>
+            {side === 'buy' && curveInfo.status === 1 && remainingBuyWei > 0n && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-emerald-200/70 pt-2">
+                <span className="font-mono text-[11px] text-emerald-900">
+                  {t.swap.maxBuyLabel}: <strong dir="ltr">{remainingBuyStr} WETH</strong>
+                </span>
                 <button
                   type="button"
-                  onClick={() => {
-                    const safeAmt = computeSafeBuyAmount(
-                      curveInfo.quoteReserve,
-                      curveInfo.migrationQuoteThreshold,
-                    );
-                    setAmountInput(safeAmt);
-                    setQuoteResult(null);
-                    setErrorMsg(null);
-                    void fetchQuote(curveInfo, 'buy', safeAmt, true);
-                  }}
-                  className="rounded border border-emerald-300 bg-white px-2 py-0.5 font-sans text-[10px] font-medium text-emerald-800 hover:bg-emerald-100"
+                  onClick={() => applyExactAmount(remainingBuyStr)}
+                  className="rounded-md border border-emerald-300 bg-white px-2.5 py-1 font-sans text-[10px] font-semibold text-emerald-800 transition hover:bg-emerald-100"
                 >
-                  Use safe buy
+                  {t.swap.setMaxBtn}
                 </button>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -1436,9 +1463,20 @@ export function CurveSwapPanel({
             </span>
           </div>
           {quoteResult.amountLeft > 0n && (
-            <div className="mt-1 text-amber-800">
-              Unfilled remainder: {formatUnits(quoteResult.amountLeft, side === 'sell' ? baseDecimals : 18, 10)}{' '}
-              {side === 'sell' ? baseSymbol : 'WETH'} (reduce amount — partial fill disabled)
+            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-amber-800">
+              <span>
+                Unfilled remainder: {formatUnits(quoteResult.amountLeft, activeInputDec, 18)}{' '}
+                {activeInputSym} (reduce amount — partial fill disabled)
+              </span>
+              {exactMaxFillableStr && (
+                <button
+                  type="button"
+                  onClick={() => applyExactAmount(exactMaxFillableStr)}
+                  className="shrink-0 rounded border border-amber-300 bg-amber-50 px-2 py-0.5 font-sans text-[10px] font-semibold text-amber-900 hover:bg-amber-100"
+                >
+                  {t.swap.setAmountBtn} {exactMaxFillableStr} {activeInputSym}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -1449,7 +1487,20 @@ export function CurveSwapPanel({
           {statusMsg}
         </p>
       )}
-      {errorMsg && <p className="rounded-lg border border-red-200 bg-red-50 p-2 text-[11px] text-red-800">{errorMsg}</p>}
+      {errorMsg && (
+        <div className="space-y-1.5 rounded-lg border border-red-200 bg-red-50 p-2 text-[11px] text-red-800">
+          <p>{errorMsg}</p>
+          {exactMaxFillableStr && /unfilled|remainder|smaller amount/i.test(errorMsg) && (
+            <button
+              type="button"
+              onClick={() => applyExactAmount(exactMaxFillableStr)}
+              className="rounded-md border border-red-300 bg-white px-2.5 py-1 text-[10px] font-semibold text-red-800 transition hover:bg-red-100"
+            >
+              {t.swap.setAmountBtn} {exactMaxFillableStr} {activeInputSym}
+            </button>
+          )}
+        </div>
+      )}
       {txHash && (
         <a
           href={getExplorerTxUrl(txHash)}
