@@ -394,7 +394,7 @@ async function runDiscoveryScan(scanBlocks: bigint, rpcUrl: string): Promise<Dis
     emitSnapshot({ launches: sorted });
     // Persist progressively every 5 curves or on first few curves so reload/navigation is instant
     if (sorted.length <= 6 || sorted.length % 5 === 0) {
-      writeLocalCache(sorted);
+      writeLocalCache({ fetchedAt: Date.now(), launches: sorted });
     }
   };
 
