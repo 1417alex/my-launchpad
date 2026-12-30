@@ -10,6 +10,7 @@ export function WalletButton() {
     address,
     isOnGiwaSepolia,
     ethBalance,
+    wethBalance,
     balanceLoading,
     connecting,
     error,
@@ -35,6 +36,14 @@ export function WalletButton() {
     );
   }
 
+  const ethLabel = ethBalance !== null ? `${ethBalance} ETH` : null;
+  const wethLabel = wethBalance !== null ? `${wethBalance} WETH` : null;
+  const balanceText = balanceLoading
+    ? '…'
+    : ethLabel && wethLabel
+      ? `${ethLabel} · ${wethLabel}`
+      : ethLabel ?? wethLabel ?? 'RPC unavailable';
+
   return (
     <div className="flex flex-wrap items-center gap-2">
       {!isOnGiwaSepolia ? (
@@ -47,9 +56,12 @@ export function WalletButton() {
           <span>Switch to GIWA Sepolia</span>
         </button>
       ) : (
-        <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 font-mono text-[11px] font-medium text-emerald-800">
+        <span
+          dir="ltr"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 font-mono text-[11px] font-medium text-emerald-800"
+        >
           <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-          {balanceLoading ? '…' : ethBalance !== null ? `${ethBalance} ETH` : 'RPC unavailable'}
+          {balanceText}
         </span>
       )}
 

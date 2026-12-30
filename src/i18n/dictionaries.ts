@@ -62,8 +62,8 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       subtitle: 'Trade directly against live ALCSegmentedPoolV4 bonding curves on GIWA Sepolia.',
       liquidityLink: 'Curve Status & Migration →',
       shareOnX: 'Share on X',
-      customCurveLabel: 'Custom Curve Address',
-      customCurvePlaceholder: 'Paste any 0x curve address to verify & trade',
+      customCurveLabel: 'Paste Token Contract Address',
+      customCurvePlaceholder: '0x... token contract or curve address',
     },
     create: {
       title: 'Create Token',
@@ -77,8 +77,8 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       subtitle: 'Inspect live curve reserves, migrate ready curves, and manage post-migration ALMM bin positions.',
     },
     staking: {
-      title: 'ETH Vault & Staking',
-      subtitle: 'Wrap/unwrap ETH ↔ WETH, create or use your Liberty WETH Yield Vault (AYVault), and access AStake vaults.',
+      title: 'ETH Vault & Earn',
+      subtitle: 'Stake ETH or WETH in one click to earn yield — automatic wrapping included.',
     },
     claims: {
       title: 'Fee Claims',
@@ -176,8 +176,8 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       subtitle: 'Торгуйте напрямую через кривые бондинга ALCSegmentedPoolV4 на GIWA Sepolia.',
       liquidityLink: 'Статус кривой и миграция →',
       shareOnX: 'Поделиться в X',
-      customCurveLabel: 'Свой адрес кривой',
-      customCurvePlaceholder: 'Вставьте адрес кривой 0x для проверки и торговли',
+      customCurveLabel: 'Вставить адрес токена (контракт)',
+      customCurvePlaceholder: '0x... адрес контракта токена или кривой',
     },
     create: {
       title: 'Создать токен',
@@ -191,8 +191,8 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       subtitle: 'Проверяйте резервы кривых, мигрируйте готовые пулы и управляйте позициями ALMM.',
     },
     staking: {
-      title: 'ETH Хранилище и стейкинг',
-      subtitle: 'Оборачивайте ETH ↔ WETH, создавайте хранилище AYVault и используйте AStake.',
+      title: 'ETH Стейкинг и доход',
+      subtitle: 'Вносите ETH или WETH в один клик — авто-обёртывание включено.',
     },
     claims: {
       title: 'Получение комиссий',
@@ -272,8 +272,8 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       subtitle: '直接通过 GIWA Sepolia 上的 ALCSegmentedPoolV4 联合曲线交易。',
       liquidityLink: '曲线状态与迁移 →',
       shareOnX: '分享到 X',
-      customCurveLabel: '自定义曲线地址',
-      customCurvePlaceholder: '粘贴任意 0x 曲线地址以验证并交易',
+      customCurveLabel: '粘贴代币合约地址',
+      customCurvePlaceholder: '0x... 代币合约或曲线地址',
     },
     create: {
       title: '创建代币',
@@ -287,8 +287,8 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       subtitle: '查看实时曲线储备、迁移就绪曲线并管理迁移后的 ALMM 仓位。',
     },
     staking: {
-      title: 'ETH 金库与质押',
-      subtitle: '包装/解包 ETH ↔ WETH，创建或使用 AYVault 收益金库及 AStake。',
+      title: 'ETH 质押与收益',
+      subtitle: '一键质押 ETH 或 WETH 赚取收益，支持自动包装。',
     },
     claims: {
       title: '费用领取',
@@ -368,8 +368,8 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       subtitle: 'GIWA Sepolia의 ALCSegmentedPoolV4 본딩 커브와 직접 거래합니다.',
       liquidityLink: '커브 상태 및 마이그레이션 →',
       shareOnX: 'X에 공유',
-      customCurveLabel: '커스텀 커브 주소',
-      customCurvePlaceholder: '검증 및 거래할 0x 커브 주소를 붙여넣으세요',
+      customCurveLabel: '토큰 컨트랙트 주소 붙여넣기',
+      customCurvePlaceholder: '0x... 토큰 컨트랙트 또는 커브 주소',
     },
     create: {
       title: '토큰 생성',
@@ -383,8 +383,8 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       subtitle: '실시간 커브 리저브 확인, 마이그레이션 실행, ALMM 포지션 관리를 지원합니다.',
     },
     staking: {
-      title: 'ETH 볼트 및 스테이킹',
-      subtitle: 'ETH ↔ WETH 래핑/언래핑, AYVault 수익 볼트 생성·예치 및 AStake 관리를 지원합니다.',
+      title: 'ETH 스테이킹 및 수익',
+      subtitle: '원클릭으로 ETH 또는 WETH를 스테이킹하세요 — 자동 래핑을 지원합니다.',
     },
     claims: {
       title: '수수료 청구',
@@ -464,8 +464,8 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       subtitle: 'GIWA Sepolia の ALCSegmentedPoolV4 ボンディングカーブと直接取引します。',
       liquidityLink: 'カーブ状況・移行 →',
       shareOnX: 'Xでシェア',
-      customCurveLabel: 'カスタムカーブアドレス',
-      customCurvePlaceholder: '0x カーブアドレスを貼り付けて検証・取引',
+      customCurveLabel: 'トークンコントラクトアドレスを貼り付け',
+      customCurvePlaceholder: '0x... トークンコントラクトまたはカーブアドレス',
     },
     create: {
       title: 'トークン作成',
@@ -479,8 +479,8 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       subtitle: 'リザーブ確認、準備完了カーブの移行、ALMM ポジション管理を行います。',
     },
     staking: {
-      title: 'ETH ボールト・ステーキング',
-      subtitle: 'ETH ↔ WETH の変換、AYVault 作成・入出金、AStake 管理ができます。',
+      title: 'ETH ステーキング・運用',
+      subtitle: 'ワンクリックで ETH・WETH を預けて運用 — 自動ラップ対応。',
     },
     claims: {
       title: '手数料請求',
@@ -560,8 +560,8 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       subtitle: 'تداول مباشرة عبر منحنيات ALCSegmentedPoolV4 على GIWA Sepolia.',
       liquidityLink: 'حالة المنحنى والترحيل ←',
       shareOnX: 'مشاركة على X',
-      customCurveLabel: 'عنوان منحنى مخصص',
-      customCurvePlaceholder: 'الصق أي عنوان منحنى 0x للتحقق والتداول',
+      customCurveLabel: 'لصق عنوان عقد الرمز',
+      customCurvePlaceholder: '0x... عنوان عقد الرمز أو المنحنى',
     },
     create: {
       title: 'إنشاء رمز',
@@ -575,8 +575,8 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       subtitle: 'تحقق من الاحتياطيات، ورحّل المنحنيات الجاهزة، وأدر مراكز ALMM.',
     },
     staking: {
-      title: 'خزنة ETH والتخزين',
-      subtitle: 'حوّل ETH ↔ WETH وأنشئ خزنة العائد AYVault أو أدر AStake.',
+      title: 'تخزين ETH والعوائد',
+      subtitle: 'قم بتخزين ETH أو WETH بنقرة واحدة — مع تحويل تلقائي.',
     },
     claims: {
       title: 'المطالبة بالرسوم',
@@ -656,8 +656,8 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       subtitle: 'Opera directamente contra curvas ALCSegmentedPoolV4 en GIWA Sepolia.',
       liquidityLink: 'Estado y migración →',
       shareOnX: 'Compartir en X',
-      customCurveLabel: 'Dirección de curva personalizada',
-      customCurvePlaceholder: 'Pega cualquier dirección 0x para verificar y operar',
+      customCurveLabel: 'Pegar dirección del contrato del token',
+      customCurvePlaceholder: '0x... contrato del token o dirección de curva',
     },
     create: {
       title: 'Crear Token',
@@ -671,8 +671,8 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       subtitle: 'Consulta reservas, migra curvas listas y gestiona posiciones ALMM.',
     },
     staking: {
-      title: 'Bóveda ETH y Staking',
-      subtitle: 'Convierte ETH ↔ WETH, crea o usa tu bóveda AYVault y gestiona AStake.',
+      title: 'Staking y rendimiento ETH',
+      subtitle: 'Deposita ETH o WETH en un clic para generar rendimiento — con conversión automática.',
     },
     claims: {
       title: 'Reclamar comisiones',
@@ -752,8 +752,8 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       subtitle: 'Negocie diretamente nas curvas ALCSegmentedPoolV4 da GIWA Sepolia.',
       liquidityLink: 'Status e migração →',
       shareOnX: 'Compartilhar no X',
-      customCurveLabel: 'Endereço da curva personalizada',
-      customCurvePlaceholder: 'Cole qualquer endereço 0x para verificar e negociar',
+      customCurveLabel: 'Colar endereço do contrato do token',
+      customCurvePlaceholder: '0x... contrato do token ou endereço da curva',
     },
     create: {
       title: 'Criar Token',
@@ -767,8 +767,8 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       subtitle: 'Veja reservas ao vivo, migre curvas prontas e gerencie posições ALMM.',
     },
     staking: {
-      title: 'Cofre ETH e Staking',
-      subtitle: 'Converta ETH ↔ WETH, crie ou use seu cofre AYVault e gerencie AStake.',
+      title: 'Staking e rendimentos ETH',
+      subtitle: 'Faça staking de ETH ou WETH com um clique — conversão automática incluída.',
     },
     claims: {
       title: 'Resgate de taxas',

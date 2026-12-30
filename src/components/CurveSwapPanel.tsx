@@ -3,12 +3,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   ExternalLink,
   RefreshCw,
   ShieldAlert,
 } from 'lucide-react';
 import { useI18n } from '@/i18n/I18nProvider';
-import { useWallet } from '@/components/WalletProvider';
+import { emitRefreshBalances, useWallet } from '@/components/WalletProvider';
 import { getExplorerAddressUrl, getExplorerTxUrl } from '@/config/chain';
 import {
   GIWA_WETH_ADDRESS,
@@ -42,7 +44,7 @@ import {
   toHexQuantity,
   waitForReceipt,
 } from '@/lib/ammora-onchain-encoder';
-import { discoverGiwaLaunches } from '@/lib/discover-giwa-launches';
+import { discoverGiwaLaunches, getDiscoverySnapshot } from '@/lib/discover-giwa-launches';
 import { readSavedCurves, upsertSavedCurve, type SavedCurveEntry } from '@/lib/launched-tokens';
 import { getEthereumProvider, shortAddress } from '@/lib/wallet';
 
@@ -51,6 +53,7 @@ const NOT_A_CURVE_MSG =
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 const MAX_UINT256 = (1n << 256n) - 1n;
 const UNLIMITED_ALLOWANCE_THRESHOLD = 1n << 255n;
+const GAS_RESERVE_WEI = 2_000_000_000_000_000n; // 0.002 ETH kept for gas
 const SLIPPAGE_PRESETS = [
   { label: '1%', bps: '100' },
   { label: '3%', bps: '300' },
@@ -116,8 +119,10 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
   const [quoteResult, setQuoteResult] = useState<QuoteExactInputResult | null>(null);
   const [allowanceRaw, setAllowanceRaw] = useState<bigint | null>(null);
 
+  const [showManualWrap, setShowManualWrap] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [txStep, setTxStep] = useState<'idle' | 'approving' | 'swapping'>('idle');
+  const [txStep, setTxStep] = useState<'idle' | 'wrapping' | 'approving' | 'swapping'>('idle');
+  const [txStepLabel, setTxStepLabel] = useState<string | null>(null);
   const [quoting, setQuoting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -288,7 +293,22 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
       setCheckingCurve(true);
       setCurveCheckError(null);
       try {
-        const curveAddr = assertAddress(trimmed, 'Curve address');
+        // Smart lookup: if the user pasted a token contract address (baseToken), auto-resolve its curve!
+        let resolvedAddr = trimmed;
+        const lower = trimmed.toLowerCase();
+        const discoveredMatch = getDiscoverySnapshot().launches.find(
+          (l) => l.tokenAddress.toLowerCase() === lower,
+        );
+        const savedMatch = discoveredMatch
+          ? undefined
+          : readSavedCurves().find((c) => c.tokenAddress.toLowerCase() === lower);
+        const matchedCurve = discoveredMatch?.curveAddress ?? savedMatch?.curveAddress;
+        if (matchedCurve && matchedCurve.toLowerCase() !== lower) {
+          resolvedAddr = matchedCurve;
+          setCurveInput(matchedCurve);
+        }
+
+        const curveAddr = assertAddress(resolvedAddr, 'Curve or token address');
         const statusHex = await ethCall(curveAddr, encodeCurveRead('status'));
         const status = Number(decodeUint256(statusHex));
         if (!(status === 1 || status === 2 || status === 3)) {
@@ -494,6 +514,7 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
       } else {
         setStatusMsg(`Wrapped ${wrapAmountInput} ETH to WETH!`);
         void refreshBalances(curveInfo?.baseToken);
+        emitRefreshBalances();
       }
     } catch (err) {
       setErrorMsg(friendlyRpcError(err, 'Wrap failed.'));
@@ -540,6 +561,7 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
       } else {
         setStatusMsg(`Unwrapped ${wrapAmountInput} WETH to ETH!`);
         void refreshBalances(curveInfo?.baseToken);
+        emitRefreshBalances();
       }
     } catch (err) {
       setErrorMsg(friendlyRpcError(err, 'Unwrap failed.'));
@@ -578,24 +600,40 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
         throw new Error('Slippage must be between 0 and 5000 bps.');
       }
 
-      // 1. Pre-flight live balance check (exact BigInt comparison)
+      // 1. Pre-flight live balance check (with Auto-Wrap ETH -> WETH shortfall when buying)
+      let liveSpendBal = baseForQuote ? (tokenBalanceRaw ?? 0n) : (wethBalanceRaw ?? 0n);
+      let liveEthBal = ethBalanceRaw ?? 0n;
       try {
         const balHex = await ethCall(tokenToSpend, encodeBalanceOf(address), undefined, true);
-        const liveBal = decodeUint256(balHex);
-        if (baseForQuote) setTokenBalanceRaw(liveBal);
-        else setWethBalanceRaw(liveBal);
-        if (liveBal < amountIn) {
-          throw new Error(
-            `Insufficient ${inSymbol} balance: wallet holds ${formatUnits(liveBal, inDecimals, 6)}, need ${formatUnits(amountIn, inDecimals, 6)}.`,
-          );
+        liveSpendBal = decodeUint256(balHex);
+        if (baseForQuote) setTokenBalanceRaw(liveSpendBal);
+        else setWethBalanceRaw(liveSpendBal);
+        if (!baseForQuote) {
+          liveEthBal = await getEthBalance(address);
+          setEthBalanceRaw(liveEthBal);
         }
-      } catch (balErr) {
-        if (balErr instanceof Error && balErr.message.startsWith('Insufficient ')) {
-          throw balErr;
-        }
+      } catch {
+        // keep cached balances on transient RPC read errors
       }
 
-      // 2. Check live allowance — if insufficient, run Step 1/2 Approve (maxUint256) automatically
+      let neededWrap = 0n;
+      if (liveSpendBal < amountIn) {
+        if (baseForQuote) {
+          throw new Error(
+            `Insufficient ${inSymbol} balance: wallet holds ${formatUnits(liveSpendBal, inDecimals, 6)}, need ${formatUnits(amountIn, inDecimals, 6)}.`,
+          );
+        }
+        const shortfall = amountIn - liveSpendBal;
+        const spendableEth = liveEthBal > GAS_RESERVE_WEI ? liveEthBal - GAS_RESERVE_WEI : 0n;
+        if (spendableEth < shortfall) {
+          throw new Error(
+            `Insufficient ETH + WETH: need ${formatUnits(amountIn, 18, 6)} WETH (wallet holds ${formatUnits(liveSpendBal, 18, 6)} WETH and ${formatUnits(liveEthBal, 18, 5)} ETH).`,
+          );
+        }
+        neededWrap = shortfall;
+      }
+
+      // 2. Check live allowance before planning exact multi-step count
       let liveAllow = allowanceRaw ?? 0n;
       try {
         const allowHex = await ethCall(tokenToSpend, encodeAllowance(address, info.curveAddr), undefined, true);
@@ -605,9 +643,62 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
         // fall back to cached allowanceRaw if RPC read fails transiently
       }
 
-      if (liveAllow < amountIn) {
+      const willWrap = neededWrap > 0n;
+      const willApprove = liveAllow < amountIn;
+      const totalSteps = (willWrap ? 1 : 0) + (willApprove ? 1 : 0) + 1;
+      let stepIdx = 0;
+
+      // Step A (optional): Auto-wrap only the exact WETH shortfall from ETH
+      if (willWrap) {
+        stepIdx += 1;
+        setTxStep('wrapping');
+        setTxStepLabel(`Wrapping ETH (${stepIdx}/${totalSteps})...`);
+        setStatusMsg(
+          `Step ${stepIdx}/${totalSteps}: Auto-wrapping ${formatUnits(neededWrap, 18, 6)} ETH → WETH in your wallet...`,
+        );
+        let wrapHash: `0x${string}`;
+        try {
+          wrapHash = (await provider.request({
+            method: 'eth_sendTransaction',
+            params: [
+              {
+                from: address,
+                to: GIWA_WETH_ADDRESS,
+                data: encodeWethDeposit(),
+                value: toHexQuantity(neededWrap),
+              },
+            ],
+          })) as `0x${string}`;
+        } catch (wrapErr) {
+          setStatusMsg(null);
+          const code = (wrapErr as { code?: number })?.code;
+          if (code === 4001) {
+            throw new Error('Auto-wrap canceled in wallet. Swap was not submitted.');
+          }
+          throw new Error(friendlyRpcError(wrapErr, 'Failed to wrap ETH into WETH.'));
+        }
+
+        setTxHash(wrapHash);
+        setStatusMsg(`Step ${stepIdx}/${totalSteps}: Waiting for WETH wrap confirmation on GIWA Sepolia...`);
+        const wrapReceipt = await waitForReceipt(wrapHash);
+        if (!wrapReceipt) {
+          setStatusMsg(null);
+          throw new Error('WETH wrap is still pending — wait for confirmation and click again.');
+        }
+        if (wrapReceipt.status !== '0x1') {
+          setStatusMsg(null);
+          throw new Error('WETH wrap transaction reverted on-chain. Swap was not submitted.');
+        }
+        void refreshBalances(info.baseToken);
+        emitRefreshBalances();
+      }
+
+      // Step B (optional): Approve exact spender if allowance is insufficient
+      if (willApprove) {
+        stepIdx += 1;
         setTxStep('approving');
-        setStatusMsg(`Step 1/2: Approving ${inSymbol} for curve in your wallet...`);
+        setTxStepLabel(`Approving (${stepIdx}/${totalSteps})...`);
+        setStatusMsg(`Step ${stepIdx}/${totalSteps}: Approving ${inSymbol} for curve in your wallet...`);
         const approveData = encodeApprove(info.curveAddr, MAX_UINT256);
         let approveHash: `0x${string}`;
         try {
@@ -626,13 +717,17 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
           setStatusMsg(null);
           const code = (approveErr as { code?: number })?.code;
           if (code === 4001) {
-            throw new Error(`Approval canceled in wallet. Swap was not submitted.`);
+            throw new Error(
+              willWrap
+                ? 'ETH wrap is saved! Approval was canceled — click again to continue.'
+                : 'Approval canceled in wallet. Swap was not submitted.',
+            );
           }
           throw new Error(friendlyRpcError(approveErr, `Failed to approve ${inSymbol}.`));
         }
 
         setTxHash(approveHash);
-        setStatusMsg(`Step 1/2: Waiting for ${inSymbol} approval confirmation on GIWA Sepolia...`);
+        setStatusMsg(`Step ${stepIdx}/${totalSteps}: Waiting for ${inSymbol} approval confirmation on GIWA Sepolia...`);
         const approveReceipt = await waitForReceipt(approveHash);
         if (!approveReceipt) {
           setStatusMsg(null);
@@ -640,10 +735,10 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
         }
         if (approveReceipt.status !== '0x1') {
           setStatusMsg(null);
-          throw new Error(`Approval transaction reverted on-chain. Swap was not submitted.`);
+          throw new Error('Approval transaction reverted on-chain. Swap was not submitted.');
         }
 
-        // Refresh confirmed allowance from chain so Step 2 (and any future retry) knows it's approved
+        // Refresh confirmed allowance from chain
         try {
           const freshAllowHex = await ethCall(
             tokenToSpend,
@@ -662,9 +757,15 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
         }
       }
 
-      // 3. Step 2/2: Fresh quote + pre-flight simulation + swapExactInput
+      // Final step: Fresh quote + pre-flight simulation + swapExactInput
+      stepIdx += 1;
       setTxStep('swapping');
-      setStatusMsg('Step 2/2: Fetching fresh quote & simulating swap...');
+      setTxStepLabel(totalSteps > 1 ? `Swapping (${stepIdx}/${totalSteps})...` : 'Swapping...');
+      setStatusMsg(
+        totalSteps > 1
+          ? `Step ${stepIdx}/${totalSteps}: Fetching fresh quote & simulating swap...`
+          : 'Fetching fresh quote & simulating swap...',
+      );
 
       let freshQuote: QuoteExactInputResult;
       try {
@@ -750,6 +851,7 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
         );
         void verifyCurve(info.curveAddr, false);
         void refreshBalances(info.baseToken);
+        emitRefreshBalances();
       }
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : '';
@@ -760,6 +862,9 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
         rawMsg.startsWith('Swap simulation reverted:') ||
         rawMsg.startsWith('Approval ') ||
         rawMsg.startsWith('Allowance ') ||
+        rawMsg.startsWith('Auto-wrap ') ||
+        rawMsg.startsWith('WETH wrap ') ||
+        rawMsg.includes('wrap is saved!') ||
         rawMsg.includes('approval is saved!')
       ) {
         setErrorMsg(rawMsg);
@@ -771,21 +876,59 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
         setErrorMsg(friendlyRpcError(err, 'Swap failed.'));
       }
     } finally {
+      setTxStepLabel(null);
       setTxStep('idle');
       setBusy(false);
     }
   }
 
   let needsApproval = false;
+  let needsWrapAmt = 0n;
+  let canAutoWrap = false;
   try {
     const inDec = side === 'sell' ? baseDecimals : 18;
     const amt = parseUnits(amountInput, inDec);
     if (allowanceRaw !== null && amt > allowanceRaw) {
       needsApproval = true;
     }
+    if (side === 'buy' && wethBalanceRaw !== null && amt > wethBalanceRaw) {
+      const shortfall = amt - wethBalanceRaw;
+      const spendableEth =
+        ethBalanceRaw !== null && ethBalanceRaw > GAS_RESERVE_WEI ? ethBalanceRaw - GAS_RESERVE_WEI : 0n;
+      if (spendableEth >= shortfall) {
+        needsWrapAmt = shortfall;
+        canAutoWrap = true;
+      }
+    }
   } catch {
     needsApproval = false;
+    needsWrapAmt = 0n;
+    canAutoWrap = false;
   }
+
+  const primaryBtnLabel =
+    txStep !== 'idle' && txStepLabel
+      ? txStepLabel
+      : side === 'buy'
+        ? canAutoWrap && needsApproval
+          ? 'Wrap, Approve & Buy'
+          : canAutoWrap
+            ? 'Wrap & Buy'
+            : needsApproval
+              ? 'Approve & Buy'
+              : 'Buy on Curve'
+        : needsApproval
+          ? 'Approve & Sell'
+          : 'Sell on Curve';
+
+  const stepSummaryHint =
+    txStep === 'idle' && (canAutoWrap || needsApproval)
+      ? canAutoWrap && needsApproval
+        ? `3 wallet signatures: Auto-wrap ${formatUnits(needsWrapAmt, 18, 5)} ETH → Approve WETH → Buy`
+        : canAutoWrap
+          ? `2 wallet signatures: Auto-wrap ${formatUnits(needsWrapAmt, 18, 5)} ETH → Buy`
+          : `2 wallet signatures: Approve ${side === 'sell' ? baseSymbol : 'WETH'} → Swap`
+      : null;
 
   return (
     <section className="space-y-4 rounded-xl border border-accent-100 bg-surface p-4 text-xs">
@@ -1097,60 +1240,62 @@ export function CurveSwapPanel({ initialCurveAddress }: { initialCurveAddress?: 
             disabled={busy || !address || !isOnGiwaSepolia || !curveInfo}
             onClick={() => void handleSwap()}
             className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 font-medium text-white transition disabled:cursor-not-allowed disabled:bg-graphite-300 ${
-              needsApproval && txStep === 'idle'
+              (needsApproval || canAutoWrap) && txStep === 'idle'
                 ? 'bg-accent-600 hover:bg-accent-500 ring-1 ring-amber-400/50'
                 : 'bg-accent-600 hover:bg-accent-500'
             }`}
           >
             {txStep !== 'idle' && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
-            {txStep === 'approving'
-              ? 'Approving (1/2)...'
-              : txStep === 'swapping'
-                ? 'Swapping (2/2)...'
-                : needsApproval
-                  ? side === 'buy'
-                    ? 'Approve & Buy'
-                    : 'Approve & Sell'
-                  : side === 'buy'
-                    ? 'Buy on Curve'
-                    : 'Sell on Curve'}
+            {primaryBtnLabel}
           </button>
         </div>
-        {needsApproval && txStep === 'idle' && (
-          <p className="text-center text-[10px] text-graphite-500">
-            2 wallet signatures: Approve {side === 'sell' ? baseSymbol : 'WETH'} → Swap
-          </p>
+        {stepSummaryHint && (
+          <p className="text-center text-[10px] text-graphite-500">{stepSummaryHint}</p>
         )}
       </div>
 
-      {/* Quick Wrap / Unwrap ETH <-> WETH */}
-      <div className="space-y-1.5 border-t border-graphite-100 pt-3">
-        <div className="text-[11px] font-medium text-graphite-600">Quick Wrap / Unwrap (ETH ↔ WETH)</div>
-        <div className="flex flex-wrap gap-2">
-          <input
-            type="text"
-            value={wrapAmountInput}
-            onChange={(e) => setWrapAmountInput(e.target.value)}
-            className="min-w-[110px] flex-1 rounded-lg border border-graphite-100 bg-canvas px-2.5 py-1.5 font-mono text-graphite-900"
-          />
-          <button
-            type="button"
-            disabled={busy || !address || !isOnGiwaSepolia}
-            onClick={() => void handleWrapEth()}
-            className="shrink-0 rounded-lg border border-graphite-100 bg-canvas px-3 py-1.5 font-medium text-graphite-800 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
-          >
-            Wrap ETH → WETH
-          </button>
-          <button
-            type="button"
-            disabled={busy || !address || !isOnGiwaSepolia}
-            onClick={() => void handleUnwrapWeth()}
-            className="shrink-0 rounded-lg border border-graphite-100 bg-canvas px-3 py-1.5 font-medium text-graphite-800 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
-          >
-            Unwrap WETH → ETH
-          </button>
-        </div>
-        <div dir="ltr" className="font-mono text-[10px] text-graphite-500">WETH: {shortAddress(GIWA_WETH_ADDRESS)}</div>
+      {/* Collapsed manual Wrap / Unwrap ETH <-> WETH (buying auto-wraps automatically) */}
+      <div className="border-t border-graphite-100 pt-3">
+        <button
+          type="button"
+          onClick={() => setShowManualWrap((prev) => !prev)}
+          className="inline-flex items-center gap-1 text-[11px] font-medium text-graphite-500 hover:text-accent-600"
+        >
+          {showManualWrap ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+          Manual Wrap / Unwrap (ETH ↔ WETH)
+        </button>
+
+        {showManualWrap && (
+          <div className="mt-2.5 space-y-1.5">
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="text"
+                value={wrapAmountInput}
+                onChange={(e) => setWrapAmountInput(e.target.value)}
+                className="min-w-[110px] flex-1 rounded-lg border border-graphite-100 bg-canvas px-2.5 py-1.5 font-mono text-graphite-900"
+              />
+              <button
+                type="button"
+                disabled={busy || !address || !isOnGiwaSepolia}
+                onClick={() => void handleWrapEth()}
+                className="shrink-0 rounded-lg border border-graphite-100 bg-canvas px-3 py-1.5 font-medium text-graphite-800 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
+              >
+                Wrap ETH → WETH
+              </button>
+              <button
+                type="button"
+                disabled={busy || !address || !isOnGiwaSepolia}
+                onClick={() => void handleUnwrapWeth()}
+                className="shrink-0 rounded-lg border border-graphite-100 bg-canvas px-3 py-1.5 font-medium text-graphite-800 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
+              >
+                Unwrap WETH → ETH
+              </button>
+            </div>
+            <div dir="ltr" className="font-mono text-[10px] text-graphite-500">
+              WETH: {shortAddress(GIWA_WETH_ADDRESS)}
+            </div>
+          </div>
+        )}
       </div>
 
       {quoteResult && (

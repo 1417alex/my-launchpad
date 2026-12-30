@@ -4,17 +4,33 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import type { Address } from 'viem';
 import { GIWA_SEPOLIA_CHAIN_ID } from '@/config/chain';
 import {
+  GIWA_WETH_ADDRESS,
+  decodeUint256,
+  encodeBalanceOf,
+  ethCall,
+  formatUnits,
+} from '@/lib/ammora-onchain-encoder';
+import {
   connectInjectedWallet,
   fetchGiwaEthBalance,
   getEthereumProvider,
   switchOrAddGiwaSepolia,
 } from '@/lib/wallet';
 
+export const REFRESH_BALANCES_EVENT = 'liberty:refresh-balances';
+
+export function emitRefreshBalances(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(REFRESH_BALANCES_EVENT));
+  }
+}
+
 interface WalletContextValue {
   address: Address | null;
   chainId: number | null;
   isOnGiwaSepolia: boolean;
   ethBalance: string | null;
+  wethBalance: string | null;
   balanceLoading: boolean;
   connecting: boolean;
   error: string | null;
@@ -34,6 +50,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   const [address, setAddress] = useState<Address | null>(null);
   const [chainId, setChainId] = useState<number | null>(null);
   const [ethBalance, setEthBalance] = useState<string | null>(null);
+  const [wethBalance, setWethBalance] = useState<string | null>(null);
   const [balanceLoading, setBalanceLoading] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -43,14 +60,28 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   const refreshBalance = useCallback(async () => {
     if (!address) {
       setEthBalance(null);
+      setWethBalance(null);
       return;
     }
     setBalanceLoading(true);
     try {
-      const bal = await fetchGiwaEthBalance(address);
-      setEthBalance(bal);
+      const [ethRes, wethRes] = await Promise.allSettled([
+        fetchGiwaEthBalance(address),
+        ethCall(GIWA_WETH_ADDRESS, encodeBalanceOf(address), undefined, true),
+      ]);
+      if (ethRes.status === 'fulfilled') {
+        setEthBalance(ethRes.value);
+      } else {
+        setEthBalance(null);
+      }
+      if (wethRes.status === 'fulfilled') {
+        setWethBalance(formatUnits(decodeUint256(wethRes.value), 18, 3));
+      } else {
+        setWethBalance(null);
+      }
     } catch {
       setEthBalance(null);
+      setWethBalance(null);
     } finally {
       setBalanceLoading(false);
     }
@@ -59,10 +90,22 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!address) {
       setEthBalance(null);
+      setWethBalance(null);
       return;
     }
     void refreshBalance();
   }, [address, chainId, refreshBalance]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onRefresh = () => {
+      void refreshBalance();
+    };
+    window.addEventListener(REFRESH_BALANCES_EVENT, onRefresh);
+    return () => {
+      window.removeEventListener(REFRESH_BALANCES_EVENT, onRefresh);
+    };
+  }, [refreshBalance]);
 
   useEffect(() => {
     const provider = getEthereumProvider();
@@ -70,11 +113,13 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
 
     const handleAccountsChanged = (accounts: unknown) => {
       const list = Array.isArray(accounts) ? (accounts as string[]) : [];
-      if (list.length === 0) {
+      const first = list[0];
+      if (!first) {
         setAddress(null);
         setEthBalance(null);
+        setWethBalance(null);
       } else {
-        setAddress(list[0] as Address);
+        setAddress(first as Address);
       }
     };
 
@@ -111,6 +156,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     setAddress(null);
     setChainId(null);
     setEthBalance(null);
+    setWethBalance(null);
     setError(null);
   }, []);
 
@@ -131,6 +177,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
         chainId,
         isOnGiwaSepolia,
         ethBalance,
+        wethBalance,
         balanceLoading,
         connecting,
         error,

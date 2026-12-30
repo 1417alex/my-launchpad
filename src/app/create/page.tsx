@@ -414,25 +414,6 @@ export default function CreateTokenPage() {
               />
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-graphite-100 pt-4">
-              <Link href="/policy" className="text-xs font-medium text-accent-600 hover:underline">
-                Review {proposal.netQuoteReserveWeth} WETH policy &amp; register Config ID →
-              </Link>
-              <button
-                type="button"
-                onClick={() =>
-                  setSubmittedNotice(
-                    uploadedMedia
-                      ? 'Draft ready in DEMO preview. Complete the On-Chain Launch checklist below to sign and deploy.'
-                      : 'Upload and verify a token image first so the separate token JSON metadata can reference it.',
-                  )
-                }
-                className="rounded-lg border border-graphite-100 bg-canvas px-4 py-2 text-xs font-medium text-graphite-900 hover:border-accent-600 hover:text-accent-600"
-              >
-                Save Launch Summary (DEMO)
-              </button>
-            </div>
-
             {submittedNotice && (
               <p className="rounded-lg border border-accent-100 bg-accent-50 p-3 text-xs text-graphite-700">
                 {submittedNotice}
