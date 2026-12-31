@@ -509,13 +509,19 @@ async function fetchLogsChunked(
 async function fetchServerCachedLaunches(
   force = false,
   backfill = false,
-): Promise<{ fetchedAt: number; launches: DiscoveredLaunch[]; needsBackfill: boolean } | null> {
+  beforeBlock?: number,
+): Promise<{
+  fetchedAt: number;
+  launches: DiscoveredLaunch[];
+  needsBackfill: boolean;
+  nextBeforeBlock?: number;
+} | null> {
   if (typeof window === 'undefined') return null;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), backfill ? 12_000 : 8_000);
   try {
     const endpoint = backfill
-      ? '/api/launches?backfill=1'
+      ? `/api/launches?backfill=1${beforeBlock && beforeBlock > 0 ? `&before=${Math.floor(beforeBlock)}` : ''}`
       : force
         ? '/api/launches?fresh=1'
         : '/api/launches';
@@ -528,12 +534,17 @@ async function fetchServerCachedLaunches(
       fetchedAt?: number;
       launches?: DiscoveredLaunch[];
       needsBackfill?: boolean;
+      nextBeforeBlock?: number;
     };
     if (Array.isArray(json.launches) && json.launches.length > 0) {
       return {
         fetchedAt: typeof json.fetchedAt === 'number' ? json.fetchedAt : Date.now(),
         launches: json.launches,
         needsBackfill: Boolean(json.needsBackfill),
+        nextBeforeBlock:
+          typeof json.nextBeforeBlock === 'number' && json.nextBeforeBlock > 0
+            ? Math.floor(json.nextBeforeBlock)
+            : undefined,
       };
     }
     return null;
@@ -618,12 +629,16 @@ async function runDiscoveryScan(
         error: null,
         loading: false,
       });
-      // Non-blocking background backfill when DB snapshot is still sparse or missing Migrated curves
+      // Non-blocking background backward backfill (up to 3 slices) when DB is still sparse or missing Migrated curves
       if (serverCached.needsBackfill && !inFlightBackfill) {
         inFlightBackfill = true;
-        void fetchServerCachedLaunches(false, true)
-          .then((bg) => {
-            if (bg && bg.launches.length > 0) {
+        void (async () => {
+          try {
+            let cursor: number | undefined = serverCached.nextBeforeBlock;
+            for (let step = 0; step < 3; step++) {
+              const bg = await fetchServerCachedLaunches(false, true, cursor);
+              if (!bg || bg.launches.length === 0) break;
+              const prevSize = discoveredMap.size;
               for (const row of bg.launches) {
                 const mergedRow = mergeEntry(row);
                 discoveredMap.set(mergedRow.curveAddress.toLowerCase(), mergedRow);
@@ -638,18 +653,31 @@ async function runDiscoveryScan(
                 error: null,
                 loading: false,
               });
+              if (!bg.needsBackfill || !bg.nextBeforeBlock || bg.nextBeforeBlock === cursor) break;
+              if (step > 0 && updated.length === prevSize) break;
+              cursor = bg.nextBeforeBlock;
             }
-          })
-          .finally(() => {
+          } finally {
             inFlightBackfill = false;
-          });
+          }
+        })();
       }
       return sorted;
     }
     return null;
   });
 
-  // Start fast client discovery immediately without awaiting /api/launches
+  // Give /api/launches (Supabase) a short 1.2s head start before firing browser RPC log scans
+  // so warm Supabase responses paint immediately with zero redundant browser RPC traffic.
+  await Promise.race([
+    serverPromise,
+    new Promise<void>((resolve) => setTimeout(resolve, 1_200)),
+  ]);
+  if (serverSucceeded) {
+    return Array.from(discoveredMap.values()).sort((a, b) => b.blockNumber - a.blockNumber);
+  }
+
+  // Fallback: start client discovery if /api/launches didn't respond within 1.2s
   const latestHex = await queuedRpcPost<string>('eth_blockNumber', [], rpcUrl).catch(() => null);
   if (!latestHex || !/^0x[0-9a-fA-F]+$/.test(latestHex)) {
     const serverRes = await serverPromise;

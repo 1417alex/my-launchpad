@@ -30,6 +30,7 @@ const CACHE_TTL_MS = 20_000;
 // GIWA Sepolia runs ~1 block/sec (~86,400 blocks/day).
 // 400,000 blocks covers ~4.6 days of launches.
 const SCAN_BLOCKS = 400_000n;
+const BACKFILL_SLICE_BLOCKS = 120_000n;
 const PRIMARY_CHUNK = 50_000n;
 const MID_FALLBACK_CHUNK = 10_000n;
 const MIN_FALLBACK_CHUNK = 2_500n;
@@ -223,11 +224,14 @@ function hydrateMemoryFromLaunches(launches: ReadonlyArray<DiscoveredLaunch>): C
   }
   const libertyCount = launches.filter((l) => l.configId === LIBERTY_CONFIG_ID).length;
   const sorted = [...launches].sort((a, b) => b.blockNumber - a.blockNumber);
+  const minBlk = computeMinNonLibertyBlock(sorted);
+  const needs = computeNeedsBackfill(sorted);
   return {
     fetchedAt: Date.now(),
     launches: sorted,
     libertyCount,
-    needsBackfill: computeNeedsBackfill(sorted),
+    needsBackfill: needs,
+    ...(needs && minBlk !== null && minBlk > 1n ? { nextBeforeBlock: Number(minBlk - 1n) } : {}),
   };
 }
 
@@ -236,6 +240,7 @@ interface CachedResponse {
   launches: DiscoveredLaunch[];
   libertyCount: number;
   needsBackfill?: boolean;
+  nextBeforeBlock?: number;
 }
 
 function computeNeedsBackfill(launches: ReadonlyArray<DiscoveredLaunch>): boolean {
@@ -243,6 +248,20 @@ function computeNeedsBackfill(launches: ReadonlyArray<DiscoveredLaunch>): boolea
     launches.length < MIN_EXPECTED_CURVES_FOR_INCREMENTAL ||
     !launches.some((l) => l.status === 3)
   );
+}
+
+function computeMinNonLibertyBlock(launches: ReadonlyArray<DiscoveredLaunch>): bigint | null {
+  let minOther: bigint | null = null;
+  let minAny: bigint | null = null;
+  for (const item of launches) {
+    if (!Number.isFinite(item.blockNumber) || item.blockNumber <= 0) continue;
+    const bn = BigInt(Math.floor(item.blockNumber));
+    if (minAny === null || bn < minAny) minAny = bn;
+    if (item.configId !== LIBERTY_CONFIG_ID) {
+      if (minOther === null || bn < minOther) minOther = bn;
+    }
+  }
+  return minOther ?? minAny;
 }
 
 interface RawLog {
@@ -585,7 +604,10 @@ async function verifyCurve(
   };
 }
 
-async function scanLaunchesServer(incrementalOnly = false): Promise<CachedResponse> {
+async function scanLaunchesServer(
+  incrementalOnly = false,
+  backfillBeforeBlock: bigint | null = null,
+): Promise<CachedResponse> {
   const rpcUrl = process.env.NEXT_PUBLIC_GIWA_SEPOLIA_RPC_URL || GIWA_SEPOLIA_RPC_URL;
   const startedAt = Date.now();
   const logDeadline = startedAt + LOG_SCAN_BUDGET_MS;
@@ -599,8 +621,23 @@ async function scanLaunchesServer(incrementalOnly = false): Promise<CachedRespon
   const floorBlock = latestBlock > SCAN_BLOCKS ? latestBlock - SCAN_BLOCKS : 0n;
   const factoryLower = LAUNCH_FACTORY_ADDRESS.toLowerCase();
 
-  // Step 1: Log discovery first (incremental tip scan when DB is warm, else full 400k backfill)
-  if (incrementalOnly && lastTipBlock !== null) {
+  // Step 1: Log discovery first
+  // - If backfillBeforeBlock is supplied, walk strictly BACKWARDS into older history
+  //   instead of re-scanning the newest tip blocks every request.
+  let sliceDeepest: bigint | null = null;
+  if (backfillBeforeBlock !== null && backfillBeforeBlock > 0n) {
+    const sliceTo = backfillBeforeBlock < latestBlock ? backfillBeforeBlock : latestBlock;
+    const rawFrom = sliceTo > BACKFILL_SLICE_BLOCKS ? sliceTo - BACKFILL_SLICE_BLOCKS : 0n;
+    const sliceFrom = rawFrom < floorBlock ? floorBlock : rawFrom;
+    if (sliceTo >= sliceFrom) {
+      const res = await scanBlockRangeLogs(sliceFrom, sliceTo, rpcUrl, factoryLower, logDeadline);
+      sliceDeepest = res.deepest;
+      if (deepestScannedBlock === null || res.deepest < deepestScannedBlock) {
+        deepestScannedBlock = res.deepest;
+      }
+    }
+    if (lastTipBlock === null) lastTipBlock = latestBlock;
+  } else if (incrementalOnly && lastTipBlock !== null) {
     const tipFrom = lastTipBlock > TIP_OVERLAP_BLOCKS ? lastTipBlock - TIP_OVERLAP_BLOCKS : 0n;
     if (latestBlock >= tipFrom) {
       await scanBlockRangeLogs(tipFrom, latestBlock, rpcUrl, factoryLower, logDeadline);
@@ -714,11 +751,21 @@ async function scanLaunchesServer(incrementalOnly = false): Promise<CachedRespon
     await upsertLaunchesToSupabase(merged);
   }
 
+  const needs = computeNeedsBackfill(merged);
+  const nextCursor =
+    sliceDeepest !== null
+      ? sliceDeepest > floorBlock && sliceDeepest > 1n
+        ? Number(sliceDeepest - 1n)
+        : undefined
+      : deepestScannedBlock !== null && deepestScannedBlock > floorBlock && deepestScannedBlock > 1n
+        ? Number(deepestScannedBlock - 1n)
+        : undefined;
   return {
     fetchedAt: Date.now(),
     launches: merged,
     libertyCount: libertyVerified.length,
-    needsBackfill: computeNeedsBackfill(merged),
+    needsBackfill: needs,
+    ...(needs && nextCursor !== undefined ? { nextBeforeBlock: nextCursor } : {}),
   };
 }
 
@@ -726,6 +773,16 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const bypassCache = url.searchParams.get('fresh') === '1';
   const isBackfill = url.searchParams.get('backfill') === '1';
+  const beforeRaw = url.searchParams.get('before')?.trim() || '';
+  let explicitBeforeBlock: bigint | null = null;
+  if (/^\d+$/.test(beforeRaw)) {
+    try {
+      const parsed = BigInt(beforeRaw);
+      if (parsed > 0n) explicitBeforeBlock = parsed;
+    } catch {
+      explicitBeforeBlock = null;
+    }
+  }
   const now = Date.now();
 
   if (
@@ -781,7 +838,18 @@ export async function GET(request: Request) {
       lastTipBlock !== null &&
       cachedMap.size >= MIN_EXPECTED_CURVES_FOR_INCREMENTAL &&
       Array.from(cachedMap.values()).some((r) => r.status === 3);
-    const refreshPromise = scanLaunchesServer(useIncremental)
+    let backfillTarget: bigint | null = null;
+    if (isBackfill) {
+      if (explicitBeforeBlock !== null) {
+        backfillTarget = explicitBeforeBlock;
+      } else {
+        const minKnown = computeMinNonLibertyBlock(Array.from(cachedMap.values()));
+        if (minKnown !== null && minKnown > 1n) {
+          backfillTarget = minKnown - 1n;
+        }
+      }
+    }
+    const refreshPromise = scanLaunchesServer(useIncremental, backfillTarget)
       .then((fresh) => {
         if (fresh.launches.length > 0) {
           cachedPayload = fresh;
