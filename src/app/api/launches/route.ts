@@ -241,6 +241,8 @@ interface CachedResponse {
   libertyCount: number;
   needsBackfill?: boolean;
   nextBeforeBlock?: number;
+  source?: 'cache' | 'supabase' | 'scan';
+  durationMs?: number;
 }
 
 function computeNeedsBackfill(launches: ReadonlyArray<DiscoveredLaunch>): boolean {
@@ -770,6 +772,7 @@ async function scanLaunchesServer(
 }
 
 export async function GET(request: Request) {
+  const reqStart = Date.now();
   const url = new URL(request.url);
   const bypassCache = url.searchParams.get('fresh') === '1';
   const isBackfill = url.searchParams.get('backfill') === '1';
@@ -796,30 +799,39 @@ export async function GET(request: Request) {
       {
         ...cachedPayload,
         needsBackfill: computeNeedsBackfill(cachedPayload.launches),
+        source: 'cache',
+        durationMs: Date.now() - reqStart,
       },
       {
         status: 200,
         headers: {
-          'Cache-Control': 'public, s-maxage=15, stale-while-revalidate=60',
+          'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120',
         },
       },
     );
   }
 
   // Instant cold-start path (<200ms): return Supabase rows immediately without blocking
-  // on a full 400k-block RPC backfill. The client fires ?backfill=1 separately if needsBackfill=true.
+  // on any RPC calls or image fetches. The client fires ?backfill=1 separately if needsBackfill=true.
   if (!bypassCache && !isBackfill && getSupabaseConfig()) {
     const dbRows = await readLaunchesFromSupabase();
     if (dbRows.length > 0) {
       const hydrated = hydrateMemoryFromLaunches(dbRows);
       cachedPayload = hydrated;
       cachedAt = Date.now();
-      return NextResponse.json(hydrated, {
-        status: 200,
-        headers: {
-          'Cache-Control': 'public, s-maxage=15, stale-while-revalidate=60',
+      return NextResponse.json(
+        {
+          ...hydrated,
+          source: 'supabase',
+          durationMs: Date.now() - reqStart,
         },
-      });
+        {
+          status: 200,
+          headers: {
+            'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120',
+          },
+        },
+      );
     }
   }
 
@@ -878,12 +890,19 @@ export async function GET(request: Request) {
         },
       );
     }
-    return NextResponse.json(data, {
-      status: 200,
-      headers: {
-        'Cache-Control': bypassCache ? 'no-store' : 'public, s-maxage=15, stale-while-revalidate=60',
+    return NextResponse.json(
+      {
+        ...data,
+        source: 'scan',
+        durationMs: Date.now() - reqStart,
       },
-    });
+      {
+        status: 200,
+        headers: {
+          'Cache-Control': bypassCache || isBackfill ? 'no-store' : 'public, s-maxage=30, stale-while-revalidate=120',
+        },
+      },
+    );
   } catch {
     const fallback: CachedResponse & { stale: true } = cachedPayload
       ? { ...cachedPayload, stale: true }

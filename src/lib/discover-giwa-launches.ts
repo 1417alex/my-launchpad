@@ -629,11 +629,12 @@ async function runDiscoveryScan(
         error: null,
         loading: false,
       });
-      // Non-blocking background backward backfill (up to 3 slices) when DB is still sparse or missing Migrated curves
+      // Non-blocking, deferred background backward backfill (up to 3 slices) so initial paint stays instant
       if (serverCached.needsBackfill && !inFlightBackfill) {
         inFlightBackfill = true;
         void (async () => {
           try {
+            await new Promise<void>((resolve) => setTimeout(resolve, 800));
             let cursor: number | undefined = serverCached.nextBeforeBlock;
             for (let step = 0; step < 3; step++) {
               const bg = await fetchServerCachedLaunches(false, true, cursor);
@@ -667,17 +668,17 @@ async function runDiscoveryScan(
     return null;
   });
 
-  // Give /api/launches (Supabase) a short 1.2s head start before firing browser RPC log scans
-  // so warm Supabase responses paint immediately with zero redundant browser RPC traffic.
+  // Give /api/launches (Supabase) a 3.5s head start before firing browser RPC log scans
+  // so both warm AND cold-start Supabase responses paint cleanly with zero redundant browser RPC traffic.
   await Promise.race([
     serverPromise,
-    new Promise<void>((resolve) => setTimeout(resolve, 1_200)),
+    new Promise<void>((resolve) => setTimeout(resolve, 3_500)),
   ]);
   if (serverSucceeded) {
     return Array.from(discoveredMap.values()).sort((a, b) => b.blockNumber - a.blockNumber);
   }
 
-  // Fallback: start client discovery if /api/launches didn't respond within 1.2s
+  // Fallback: start client discovery if /api/launches didn't respond within 3.5s
   const latestHex = await queuedRpcPost<string>('eth_blockNumber', [], rpcUrl).catch(() => null);
   if (!latestHex || !/^0x[0-9a-fA-F]+$/.test(latestHex)) {
     const serverRes = await serverPromise;
