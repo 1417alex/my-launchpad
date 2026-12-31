@@ -36,11 +36,11 @@ const MIN_FALLBACK_CHUNK = 2_500n;
 const MAX_OTHER_CURVES = 100;
 const MIN_EXPECTED_CURVES_FOR_INCREMENTAL = 60;
 const VERIFY_CONCURRENCY = 10;
-const RPC_TIMEOUT_MS = 6_500;
+const RPC_TIMEOUT_MS = 4_500;
 const LOG_CONCURRENCY = 4;
-const LOG_SCAN_BUDGET_MS = 10_000;
-const TOTAL_SCAN_BUDGET_MS = 22_000;
-const IMAGE_RESOLUTION_BUDGET_MS = 2_000;
+const LOG_SCAN_BUDGET_MS = 4_000;
+const TOTAL_SCAN_BUDGET_MS = 8_500;
+const IMAGE_RESOLUTION_BUDGET_MS = 1_500;
 const TIP_OVERLAP_BLOCKS = 64n;
 const SUPABASE_TIMEOUT_MS = 2_500;
 const SUPABASE_UPSERT_BATCH = 100;
@@ -222,10 +222,12 @@ function hydrateMemoryFromLaunches(launches: ReadonlyArray<DiscoveredLaunch>): C
     lastTipBlock = maxBlock;
   }
   const libertyCount = launches.filter((l) => l.configId === LIBERTY_CONFIG_ID).length;
+  const sorted = [...launches].sort((a, b) => b.blockNumber - a.blockNumber);
   return {
     fetchedAt: Date.now(),
-    launches: [...launches].sort((a, b) => b.blockNumber - a.blockNumber),
+    launches: sorted,
     libertyCount,
+    needsBackfill: computeNeedsBackfill(sorted),
   };
 }
 
@@ -233,6 +235,14 @@ interface CachedResponse {
   fetchedAt: number;
   launches: DiscoveredLaunch[];
   libertyCount: number;
+  needsBackfill?: boolean;
+}
+
+function computeNeedsBackfill(launches: ReadonlyArray<DiscoveredLaunch>): boolean {
+  return (
+    launches.length < MIN_EXPECTED_CURVES_FOR_INCREMENTAL ||
+    !launches.some((l) => l.status === 3)
+  );
 }
 
 interface RawLog {
@@ -708,55 +718,45 @@ async function scanLaunchesServer(incrementalOnly = false): Promise<CachedRespon
     fetchedAt: Date.now(),
     launches: merged,
     libertyCount: libertyVerified.length,
+    needsBackfill: computeNeedsBackfill(merged),
   };
 }
 
 export async function GET(request: Request) {
   const url = new URL(request.url);
   const bypassCache = url.searchParams.get('fresh') === '1';
+  const isBackfill = url.searchParams.get('backfill') === '1';
   const now = Date.now();
+
   if (
     !bypassCache &&
+    !isBackfill &&
     cachedPayload &&
     cachedPayload.launches.length > 0 &&
     now - cachedAt < CACHE_TTL_MS
   ) {
-    return NextResponse.json(cachedPayload, {
-      status: 200,
-      headers: {
-        'Cache-Control': 'public, s-maxage=15, stale-while-revalidate=60',
+    return NextResponse.json(
+      {
+        ...cachedPayload,
+        needsBackfill: computeNeedsBackfill(cachedPayload.launches),
       },
-    });
+      {
+        status: 200,
+        headers: {
+          'Cache-Control': 'public, s-maxage=15, stale-while-revalidate=60',
+        },
+      },
+    );
   }
 
-  // Fast cold-start path: read persistent public.launches from Supabase (~100ms)
-  // and kick off a non-blocking incremental refresh of new blocks + reserves.
-  if (!bypassCache && getSupabaseConfig()) {
+  // Instant cold-start path (<200ms): return Supabase rows immediately without blocking
+  // on a full 400k-block RPC backfill. The client fires ?backfill=1 separately if needsBackfill=true.
+  if (!bypassCache && !isBackfill && getSupabaseConfig()) {
     const dbRows = await readLaunchesFromSupabase();
     if (dbRows.length > 0) {
       const hydrated = hydrateMemoryFromLaunches(dbRows);
       cachedPayload = hydrated;
       cachedAt = Date.now();
-      if (!inFlightRefresh) {
-        const hasMigrated = dbRows.some((r) => r.status === 3);
-        const shouldUseIncremental =
-          dbRows.length >= MIN_EXPECTED_CURVES_FOR_INCREMENTAL && hasMigrated;
-        const bgRefresh = scanLaunchesServer(shouldUseIncremental)
-          .then((fresh) => {
-            if (fresh.launches.length > 0) {
-              cachedPayload = fresh;
-              cachedAt = Date.now();
-            }
-            return fresh;
-          })
-          .catch(() => hydrated)
-          .finally(() => {
-            if (inFlightRefresh === bgRefresh) {
-              inFlightRefresh = null;
-            }
-          });
-        inFlightRefresh = bgRefresh;
-      }
       return NextResponse.json(hydrated, {
         status: 200,
         headers: {
@@ -766,13 +766,21 @@ export async function GET(request: Request) {
     }
   }
 
-  if (!inFlightRefresh || bypassCache) {
-    const hasMigratedInMem = Array.from(cachedMap.values()).some((r) => r.status === 3);
+  // For ?backfill=1 on a cold container, seed memory from Supabase first so we only verify missing curves.
+  if (isBackfill && cachedMap.size === 0 && getSupabaseConfig()) {
+    const dbRows = await readLaunchesFromSupabase();
+    if (dbRows.length > 0) {
+      hydrateMemoryFromLaunches(dbRows);
+    }
+  }
+
+  if (!inFlightRefresh || bypassCache || isBackfill) {
     const useIncremental =
       bypassCache &&
+      !isBackfill &&
       lastTipBlock !== null &&
       cachedMap.size >= MIN_EXPECTED_CURVES_FOR_INCREMENTAL &&
-      hasMigratedInMem;
+      Array.from(cachedMap.values()).some((r) => r.status === 3);
     const refreshPromise = scanLaunchesServer(useIncremental)
       .then((fresh) => {
         if (fresh.launches.length > 0) {

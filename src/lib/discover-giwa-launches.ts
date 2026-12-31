@@ -95,6 +95,7 @@ type DiscoveryListener = (snapshot: DiscoverySnapshot) => void;
 
 let memoryCache: CachePayload | null = null;
 let inFlightDiscovery: Promise<DiscoveredLaunch[]> | null = null;
+let inFlightBackfill = false;
 let currentSnapshot: DiscoverySnapshot = {
   launches: [],
   loading: false,
@@ -257,7 +258,7 @@ function writeLocalCache(payload: CachePayload): void {
 }
 
 const VERIFY_CONCURRENCY = 4;
-const FAST_FIRST_CHUNK = 2_500n;
+const FAST_FIRST_CHUNK = 5_000n;
 const BATCH_TIMEOUT_MS = 10_000;
 
 async function batchEthCalls(
@@ -507,25 +508,32 @@ async function fetchLogsChunked(
 
 async function fetchServerCachedLaunches(
   force = false,
-): Promise<{ fetchedAt: number; launches: DiscoveredLaunch[] } | null> {
+  backfill = false,
+): Promise<{ fetchedAt: number; launches: DiscoveredLaunch[]; needsBackfill: boolean } | null> {
   if (typeof window === 'undefined') return null;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8_000);
+  const timer = setTimeout(() => controller.abort(), backfill ? 12_000 : 8_000);
   try {
-    const endpoint = force ? '/api/launches?fresh=1' : '/api/launches';
+    const endpoint = backfill
+      ? '/api/launches?backfill=1'
+      : force
+        ? '/api/launches?fresh=1'
+        : '/api/launches';
     const res = await fetch(endpoint, {
       signal: controller.signal,
-      cache: force ? 'no-store' : 'default',
+      cache: force || backfill ? 'no-store' : 'default',
     });
     if (!res.ok) return null;
     const json = (await res.json()) as {
       fetchedAt?: number;
       launches?: DiscoveredLaunch[];
+      needsBackfill?: boolean;
     };
     if (Array.isArray(json.launches) && json.launches.length > 0) {
       return {
         fetchedAt: typeof json.fetchedAt === 'number' ? json.fetchedAt : Date.now(),
         launches: json.launches,
+        needsBackfill: Boolean(json.needsBackfill),
       };
     }
     return null;
@@ -543,97 +551,49 @@ async function runDiscoveryScan(
 ): Promise<DiscoveredLaunch[]> {
   emitSnapshot({ loading: true, error: null, scannedBlocks: 0 });
 
-  // Fast path: hydrate instantly from Vercel Edge-cached /api/launches (single HTTP round-trip)
-  const serverCached = await fetchServerCachedLaunches(force);
-  if (serverCached && serverCached.launches.length > 0) {
-    // Merge with existing snapshot so newer local post-trade reserves are never overwritten by stale 0s
-    const existingByCurve = new Map<string, DiscoveredLaunch>();
-    for (const prev of getDiscoverySnapshot().launches) {
-      existingByCurve.set(prev.curveAddress.toLowerCase(), prev);
-    }
-    const mergedList: DiscoveredLaunch[] = [];
-    const seen = new Set<string>();
-    for (const incoming of serverCached.launches) {
-      const key = incoming.curveAddress.toLowerCase();
-      seen.add(key);
-      const prev = existingByCurve.get(key);
-      if (prev) {
-        let keepReserve = incoming.quoteReserve;
-        let keepStatus = incoming.status;
-        try {
-          const inRes = BigInt(incoming.quoteReserve || '0');
-          const prevRes = BigInt(prev.quoteReserve || '0');
-          if (inRes === 0n && prevRes > 0n && incoming.status === prev.status) {
-            keepReserve = prev.quoteReserve;
-          }
-          if (prev.status > incoming.status) {
-            keepStatus = prev.status;
-          }
-        } catch {
-          // keep incoming
-        }
-        mergedList.push({
-          ...incoming,
-          status: keepStatus,
-          quoteReserve: keepReserve,
-          blockNumber: Math.max(prev.blockNumber, incoming.blockNumber),
-          ...(incoming.creator ? {} : prev.creator ? { creator: prev.creator } : {}),
-          ...(incoming.configId !== undefined ? {} : prev.configId !== undefined ? { configId: prev.configId } : {}),
-          ...(incoming.metadataURI ? {} : prev.metadataURI ? { metadataURI: prev.metadataURI } : {}),
-          ...(incoming.imageUrl ? {} : prev.imageUrl ? { imageUrl: prev.imageUrl } : {}),
-        });
-      } else {
-        mergedList.push(incoming);
-      }
-    }
-    // Preserve any locally discovered/searched curves not yet in the server batch
-    for (const [key, prev] of existingByCurve.entries()) {
-      if (!seen.has(key)) {
-        mergedList.push(prev);
-      }
-    }
-    mergedList.sort((a, b) => b.blockNumber - a.blockNumber);
-    writeLocalCache({ fetchedAt: serverCached.fetchedAt, launches: mergedList });
-    emitSnapshot({
-      launches: mergedList,
-      fetchedAt: serverCached.fetchedAt,
-      error: null,
-      loading: false,
-    });
-    return mergedList;
-  }
-
-  const latestHex = await queuedRpcPost<string>('eth_blockNumber', [], rpcUrl);
-  if (!latestHex || !/^0x[0-9a-fA-F]+$/.test(latestHex)) {
-    throw new Error('GIWA Sepolia RPC returned an invalid block number.');
-  }
-  const latestBlock = BigInt(latestHex);
-  emitSnapshot({ latestBlock: Number(latestBlock) });
-
   const factoryLower = GIWA_LAUNCH_FACTORY_ADDRESS.toLowerCase();
   const discoveredMap = new Map<string, DiscoveredLaunch>();
   const checkedCandidates = new Set<string>();
+  let serverSucceeded = false;
 
   // Seed with any existing cached launches so UI stays populated while updating
   for (const existing of getDiscoverySnapshot().launches) {
     discoveredMap.set(existing.curveAddress.toLowerCase(), existing);
   }
 
-  const pushVerified = (entry: DiscoveredLaunch) => {
-    const key = entry.curveAddress.toLowerCase();
+  const mergeEntry = (incoming: DiscoveredLaunch): DiscoveredLaunch => {
+    const key = incoming.curveAddress.toLowerCase();
     const prev = discoveredMap.get(key);
-    // Preserve highest known block number and verified creator/configId across merges
-    if (prev) {
-      entry = {
-        ...entry,
-        blockNumber: Math.max(prev.blockNumber, entry.blockNumber),
-        ...(entry.creator ? {} : prev.creator ? { creator: prev.creator } : {}),
-        ...(entry.configId !== undefined ? {} : prev.configId !== undefined ? { configId: prev.configId } : {}),
-        ...(entry.metadataURI ? {} : prev.metadataURI ? { metadataURI: prev.metadataURI } : {}),
-        ...(entry.imageUrl ? {} : prev.imageUrl ? { imageUrl: prev.imageUrl } : {}),
-      };
+    if (!prev) return incoming;
+    let keepReserve = incoming.quoteReserve;
+    let keepStatus = incoming.status;
+    try {
+      const inRes = BigInt(incoming.quoteReserve || '0');
+      const prevRes = BigInt(prev.quoteReserve || '0');
+      if (inRes === 0n && prevRes > 0n && incoming.status === prev.status) {
+        keepReserve = prev.quoteReserve;
+      }
+      if (prev.status > incoming.status) {
+        keepStatus = prev.status;
+      }
+    } catch {
+      // keep incoming
     }
-    discoveredMap.set(key, entry);
+    return {
+      ...incoming,
+      status: keepStatus,
+      quoteReserve: keepReserve,
+      blockNumber: Math.max(prev.blockNumber, incoming.blockNumber),
+      ...(incoming.creator ? {} : prev.creator ? { creator: prev.creator } : {}),
+      ...(incoming.configId !== undefined ? {} : prev.configId !== undefined ? { configId: prev.configId } : {}),
+      ...(incoming.metadataURI ? {} : prev.metadataURI ? { metadataURI: prev.metadataURI } : {}),
+      ...(incoming.imageUrl ? {} : prev.imageUrl ? { imageUrl: prev.imageUrl } : {}),
+    };
+  };
+
+  const pushVerified = (entry: DiscoveredLaunch) => {
+    const merged = mergeEntry(entry);
+    discoveredMap.set(merged.curveAddress.toLowerCase(), merged);
     const sorted = Array.from(discoveredMap.values()).sort((a, b) => b.blockNumber - a.blockNumber);
     emitSnapshot({ launches: sorted });
     // Persist progressively every 5 curves or on first few curves so reload/navigation is instant
@@ -641,6 +601,66 @@ async function runDiscoveryScan(
       writeLocalCache({ fetchedAt: Date.now(), launches: sorted });
     }
   };
+
+  // Race /api/launches in PARALLEL with the fast client first-pass chunk (never block first paint!)
+  const serverPromise = fetchServerCachedLaunches(force).then((serverCached) => {
+    if (serverCached && serverCached.launches.length > 0) {
+      serverSucceeded = true;
+      for (const incoming of serverCached.launches) {
+        const merged = mergeEntry(incoming);
+        discoveredMap.set(merged.curveAddress.toLowerCase(), merged);
+      }
+      const sorted = Array.from(discoveredMap.values()).sort((a, b) => b.blockNumber - a.blockNumber);
+      writeLocalCache({ fetchedAt: serverCached.fetchedAt, launches: sorted });
+      emitSnapshot({
+        launches: sorted,
+        fetchedAt: serverCached.fetchedAt,
+        error: null,
+        loading: false,
+      });
+      // Non-blocking background backfill when DB snapshot is still sparse or missing Migrated curves
+      if (serverCached.needsBackfill && !inFlightBackfill) {
+        inFlightBackfill = true;
+        void fetchServerCachedLaunches(false, true)
+          .then((bg) => {
+            if (bg && bg.launches.length > 0) {
+              for (const row of bg.launches) {
+                const mergedRow = mergeEntry(row);
+                discoveredMap.set(mergedRow.curveAddress.toLowerCase(), mergedRow);
+              }
+              const updated = Array.from(discoveredMap.values()).sort(
+                (a, b) => b.blockNumber - a.blockNumber,
+              );
+              writeLocalCache({ fetchedAt: bg.fetchedAt, launches: updated });
+              emitSnapshot({
+                launches: updated,
+                fetchedAt: bg.fetchedAt,
+                error: null,
+                loading: false,
+              });
+            }
+          })
+          .finally(() => {
+            inFlightBackfill = false;
+          });
+      }
+      return sorted;
+    }
+    return null;
+  });
+
+  // Start fast client discovery immediately without awaiting /api/launches
+  const latestHex = await queuedRpcPost<string>('eth_blockNumber', [], rpcUrl).catch(() => null);
+  if (!latestHex || !/^0x[0-9a-fA-F]+$/.test(latestHex)) {
+    const serverRes = await serverPromise;
+    if (serverRes && serverRes.length > 0) return serverRes;
+    throw new Error('GIWA Sepolia RPC returned an invalid block number.');
+  }
+  if (serverSucceeded) {
+    return Array.from(discoveredMap.values()).sort((a, b) => b.blockNumber - a.blockNumber);
+  }
+  const latestBlock = BigInt(latestHex);
+  emitSnapshot({ latestBlock: Number(latestBlock) });
 
   // 1. Check any BRAND_CONFIG.pinnedCurves first so featured curves show up immediately
   for (const pinned of BRAND_CONFIG.pinnedCurves) {
@@ -667,7 +687,7 @@ async function runDiscoveryScan(
   let scannedSoFar = 0n;
   let chunkIndex = 0;
 
-  while (cursor > minBlock && discoveredMap.size < MAX_DISCOVERED_CURVES) {
+  while (cursor > minBlock && !serverSucceeded && discoveredMap.size < MAX_DISCOVERED_CURVES) {
     const stepSize = chunkIndex === 0 ? FAST_FIRST_CHUNK : PRIMARY_CHUNK_SIZE;
     chunkIndex += 1;
     const fromPrimary = cursor >= stepSize ? cursor - stepSize + 1n : 0n;
@@ -724,7 +744,7 @@ async function runDiscoveryScan(
         return b.blockNumber - a.blockNumber;
       });
       for (let i = 0; i < sortedChunk.length; i += VERIFY_CONCURRENCY) {
-        if (discoveredMap.size >= MAX_DISCOVERED_CURVES) {
+        if (serverSucceeded || discoveredMap.size >= MAX_DISCOVERED_CURVES) {
           break;
         }
         const batch = sortedChunk.slice(i, i + VERIFY_CONCURRENCY);
@@ -734,9 +754,10 @@ async function runDiscoveryScan(
         const settled = await Promise.allSettled(
           batch.map((cand) => verifyCandidateCurve(cand, rpcUrl)),
         );
+        if (serverSucceeded) break;
         for (const res of settled) {
           if (res.status === 'fulfilled' && res.value) {
-            if (discoveredMap.size >= MAX_DISCOVERED_CURVES) break;
+            if (serverSucceeded || discoveredMap.size >= MAX_DISCOVERED_CURVES) break;
             pushVerified(res.value);
           }
         }
@@ -753,9 +774,18 @@ async function runDiscoveryScan(
     cursor = clampedFrom - 1n;
   }
 
+  // Wait briefly for in-flight /api/launches if it hasn't already merged all 400k-block launches
+  if (!serverSucceeded) {
+    await serverPromise.catch(() => null);
+  }
+
   const finalLaunches = Array.from(discoveredMap.values()).sort(
     (a, b) => b.blockNumber - a.blockNumber,
   );
+
+  if (serverSucceeded) {
+    return finalLaunches;
+  }
 
   // If every single eth_getLogs chunk failed, surface the real error clearly and do NOT poison cache
   if (totalOkChunks === 0 && totalErrChunks > 0) {
