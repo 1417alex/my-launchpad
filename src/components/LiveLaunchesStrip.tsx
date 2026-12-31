@@ -20,6 +20,7 @@ import {
   discoverByCreator,
   discoverGiwaLaunches,
   lookupLaunchByAddress,
+  seedDiscoveryLaunches,
   subscribeDiscoveryState,
   type DiscoveredLaunch,
 } from '@/lib/discover-giwa-launches';
@@ -44,10 +45,15 @@ function progressFor(item: DiscoveredLaunch): number {
   return Math.max(0, Math.min(100, Number((reserve * 10000n) / threshold) / 100));
 }
 
-export function LiveLaunchesStrip() {
+export function LiveLaunchesStrip({
+  initialLaunches = [],
+}: {
+  initialLaunches?: DiscoveredLaunch[];
+} = {}) {
   const { t } = useI18n();
   const { address } = useWallet();
-  const [launches, setLaunches] = useState<DiscoveredLaunch[]>([]);
+  const hasSsrLaunches = initialLaunches.length > 0;
+  const [launches, setLaunches] = useState<DiscoveredLaunch[]>(initialLaunches);
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [createdEntries, setCreatedEntries] = useState<SavedCurveEntry[]>([]);
   const [directLookupLoading, setDirectLookupLoading] = useState<boolean>(false);
@@ -55,7 +61,7 @@ export function LiveLaunchesStrip() {
   const [creatorQueryLoading, setCreatorQueryLoading] = useState<boolean>(false);
   const lastLookupAddrRef = useRef<string | null>(null);
   const lastCreatorQueriedRef = useRef<string | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(!hasSsrLaunches);
   const [error, setError] = useState<string | null>(null);
   const [scannedBlocks, setScannedBlocks] = useState<number>(0);
   const [search, setSearch] = useState('');
@@ -72,16 +78,29 @@ export function LiveLaunchesStrip() {
   }, []);
 
   useEffect(() => {
+    if (initialLaunches.length > 0) {
+      seedDiscoveryLaunches(initialLaunches);
+    }
     const unsubscribe = subscribeDiscoveryState((snapshot) => {
-      setLaunches(snapshot.launches);
-      setLoading(snapshot.loading);
+      if (snapshot.launches.length > 0) {
+        setLaunches(snapshot.launches);
+      } else if (initialLaunches.length === 0) {
+        setLaunches([]);
+      }
+      setLoading(snapshot.loading && snapshot.launches.length === 0 && initialLaunches.length === 0);
       setError(snapshot.error);
       setScannedBlocks(snapshot.scannedBlocks);
     });
     setCreatedEntries(readMyCreatedCurves());
-    triggerRefresh(false);
+    if (initialLaunches.length > 0) {
+      discoverGiwaLaunches({ force: false, silent: true }).catch(() => {
+        // silent background refresh
+      });
+    } else {
+      triggerRefresh(false);
+    }
     return unsubscribe;
-  }, [triggerRefresh]);
+  }, [initialLaunches, triggerRefresh]);
 
   // Fast indexed topics[3] query for connected wallet's created tokens
   useEffect(() => {

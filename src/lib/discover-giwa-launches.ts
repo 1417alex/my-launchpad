@@ -132,6 +132,59 @@ export function getDiscoverySnapshot(): DiscoverySnapshot {
   return currentSnapshot;
 }
 
+/**
+ * Synchronously hydrates the shared discovery store from SSR initial data.
+ * Never shrinks existing entries or downgrades status / non-zero reserves.
+ */
+export function seedDiscoveryLaunches(launches: ReadonlyArray<DiscoveredLaunch>): void {
+  if (!launches || launches.length === 0) return;
+  const map = new Map<string, DiscoveredLaunch>();
+  for (const existing of currentSnapshot.launches) {
+    map.set(existing.curveAddress.toLowerCase(), existing);
+  }
+  for (const incoming of launches) {
+    const key = incoming.curveAddress.toLowerCase();
+    const prev = map.get(key);
+    if (!prev) {
+      map.set(key, incoming);
+      continue;
+    }
+    let keepReserve = incoming.quoteReserve;
+    let keepStatus = incoming.status;
+    try {
+      const inRes = BigInt(incoming.quoteReserve || '0');
+      const prevRes = BigInt(prev.quoteReserve || '0');
+      if (inRes === 0n && prevRes > 0n && incoming.status === prev.status) {
+        keepReserve = prev.quoteReserve;
+      }
+      if (prev.status > incoming.status) {
+        keepStatus = prev.status;
+      }
+    } catch {
+      // keep incoming
+    }
+    map.set(key, {
+      ...incoming,
+      status: keepStatus,
+      quoteReserve: keepReserve,
+      blockNumber: Math.max(prev.blockNumber, incoming.blockNumber),
+      ...(incoming.creator ? {} : prev.creator ? { creator: prev.creator } : {}),
+      ...(incoming.configId !== undefined ? {} : prev.configId !== undefined ? { configId: prev.configId } : {}),
+      ...(incoming.metadataURI ? {} : prev.metadataURI ? { metadataURI: prev.metadataURI } : {}),
+      ...(incoming.imageUrl ? {} : prev.imageUrl ? { imageUrl: prev.imageUrl } : {}),
+    });
+  }
+  const sorted = Array.from(map.values()).sort((a, b) => b.blockNumber - a.blockNumber);
+  const now = Date.now();
+  memoryCache = { fetchedAt: now, launches: sorted };
+  emitSnapshot({
+    launches: sorted,
+    fetchedAt: now,
+    loading: false,
+    error: null,
+  });
+}
+
 export function subscribeDiscoveryState(listener: DiscoveryListener): () => void {
   listeners.add(listener);
   listener(getDiscoverySnapshot());
@@ -848,12 +901,45 @@ async function runDiscoveryScan(
 
 export async function discoverGiwaLaunches(options?: {
   force?: boolean;
+  silent?: boolean;
   scanBlocks?: bigint;
   rpcUrl?: string;
 }): Promise<DiscoveredLaunch[]> {
   const force = Boolean(options?.force);
+  const silent = Boolean(options?.silent);
   const scanBlocks = options?.scanBlocks ?? DEFAULT_SCAN_BLOCKS;
   const rpcUrl = options?.rpcUrl ?? GIWA_SEPOLIA_RPC_URL;
+
+  // Quiet SSR refresh: never flip loading=true or run browser eth_getLogs when cards are already painted
+  if (silent && !force) {
+    if (inFlightDiscovery) return inFlightDiscovery;
+    void fetchServerCachedLaunches(false).then((serverCached) => {
+      if (serverCached && serverCached.launches.length > 0) {
+        seedDiscoveryLaunches(serverCached.launches);
+        if (serverCached.needsBackfill && !inFlightBackfill) {
+          inFlightBackfill = true;
+          void (async () => {
+            try {
+              await new Promise<void>((resolve) => setTimeout(resolve, 800));
+              let cursor: number | undefined = serverCached.nextBeforeBlock;
+              for (let step = 0; step < 3; step++) {
+                const bg = await fetchServerCachedLaunches(false, true, cursor);
+                if (!bg || bg.launches.length === 0) break;
+                const prevSize = currentSnapshot.launches.length;
+                seedDiscoveryLaunches(bg.launches);
+                if (!bg.needsBackfill || !bg.nextBeforeBlock || bg.nextBeforeBlock === cursor) break;
+                if (step > 0 && currentSnapshot.launches.length === prevSize) break;
+                cursor = bg.nextBeforeBlock;
+              }
+            } finally {
+              inFlightBackfill = false;
+            }
+          })();
+        }
+      }
+    });
+    return currentSnapshot.launches;
+  }
 
   if (!force) {
     const cached = readLocalCache(false);

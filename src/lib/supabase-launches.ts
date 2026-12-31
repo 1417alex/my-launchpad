@@ -1,0 +1,167 @@
+import type { DiscoveredLaunch } from '@/lib/discover-giwa-launches';
+
+const DEFAULT_SUPABASE_TIMEOUT_MS = 2_500;
+const SUPABASE_UPSERT_BATCH = 100;
+
+export interface SupabaseLaunchRow {
+  curve_address: string;
+  token_address: string | null;
+  symbol: string | null;
+  name: string | null;
+  decimals: number | null;
+  status: number | null;
+  quote_reserve: string | null;
+  migration_quote_threshold: string | null;
+  progress_bps: number | null;
+  block_number: number | string | null;
+  creator: string | null;
+  config_id: string | null;
+  metadata_uri: string | null;
+  image_url: string | null;
+  updated_at?: string | null;
+}
+
+export function getSupabaseConfig(): { url: string; key: string } | null {
+  const url = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!url || !key) return null;
+  return { url, key };
+}
+
+export function computeProgressBps(reserveStr: string, thresholdStr: string): number {
+  try {
+    const reserve = BigInt(reserveStr || '0');
+    const threshold = BigInt(thresholdStr || '0');
+    if (threshold <= 0n) return 0;
+    const raw = Number((reserve * 10000n) / threshold);
+    return Number.isFinite(raw) ? Math.max(0, Math.min(10000, raw)) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function rowToDiscoveredLaunch(row: SupabaseLaunchRow): DiscoveredLaunch | null {
+  const curve = (row.curve_address || '').trim();
+  const token = (row.token_address || '').trim();
+  if (!/^0x[0-9a-fA-F]{40}$/.test(curve) || !/^0x[0-9a-fA-F]{40}$/.test(token)) {
+    return null;
+  }
+  const bnRaw =
+    typeof row.block_number === 'string'
+      ? Number.parseInt(row.block_number, 10)
+      : Number(row.block_number ?? 0);
+  const blockNumber = Number.isFinite(bnRaw) && bnRaw >= 0 ? bnRaw : 0;
+  const statusNum = Number(row.status);
+  const status = statusNum === 1 || statusNum === 2 || statusNum === 3 ? statusNum : 1;
+  const decRaw = Number(row.decimals ?? 9);
+  const baseDecimals = Number.isInteger(decRaw) && decRaw >= 0 && decRaw <= 18 ? decRaw : 9;
+  const symbol = (row.symbol || 'TOKEN').trim() || 'TOKEN';
+  const name = (row.name || symbol).trim() || symbol;
+
+  return {
+    curveAddress: curve.toLowerCase() as `0x${string}`,
+    tokenAddress: token.toLowerCase() as `0x${string}`,
+    symbol,
+    name,
+    baseDecimals,
+    status,
+    quoteReserve: (row.quote_reserve || '0').trim() || '0',
+    migrationQuoteThreshold: (row.migration_quote_threshold || '0').trim() || '0',
+    blockNumber,
+    ...(row.creator ? { creator: row.creator.toLowerCase() } : {}),
+    ...(row.config_id !== null && row.config_id !== undefined && row.config_id !== ''
+      ? { configId: String(row.config_id) }
+      : {}),
+    ...(row.metadata_uri ? { metadataURI: row.metadata_uri } : {}),
+    ...(row.image_url ? { imageUrl: row.image_url } : {}),
+  };
+}
+
+export function launchToSupabaseRow(item: DiscoveredLaunch): SupabaseLaunchRow {
+  return {
+    curve_address: item.curveAddress.toLowerCase(),
+    token_address: item.tokenAddress.toLowerCase(),
+    symbol: item.symbol,
+    name: item.name,
+    decimals: item.baseDecimals,
+    status: item.status,
+    quote_reserve: item.quoteReserve,
+    migration_quote_threshold: item.migrationQuoteThreshold,
+    progress_bps: computeProgressBps(item.quoteReserve, item.migrationQuoteThreshold),
+    block_number: item.blockNumber,
+    creator: item.creator ? item.creator.toLowerCase() : null,
+    config_id: item.configId !== undefined ? item.configId : null,
+    metadata_uri: item.metadataURI ?? null,
+    image_url: item.imageUrl ?? null,
+    updated_at: new Date().toISOString(),
+  };
+}
+
+export async function readLaunchesFromSupabaseServer(
+  timeoutMs: number = DEFAULT_SUPABASE_TIMEOUT_MS,
+): Promise<DiscoveredLaunch[]> {
+  const cfg = getSupabaseConfig();
+  if (!cfg) return [];
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(
+      `${cfg.url}/rest/v1/launches?select=*&order=block_number.desc&limit=500`,
+      {
+        method: 'GET',
+        headers: {
+          apikey: cfg.key,
+          Authorization: `Bearer ${cfg.key}`,
+        },
+        signal: controller.signal,
+        cache: 'no-store',
+      },
+    );
+    if (!res.ok) return [];
+    const json = (await res.json()) as unknown;
+    if (!Array.isArray(json)) return [];
+    const out: DiscoveredLaunch[] = [];
+    for (const raw of json) {
+      if (!raw || typeof raw !== 'object') continue;
+      const mapped = rowToDiscoveredLaunch(raw as SupabaseLaunchRow);
+      if (mapped) out.push(mapped);
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function upsertLaunchesToSupabase(
+  items: ReadonlyArray<DiscoveredLaunch>,
+  timeoutMs: number = DEFAULT_SUPABASE_TIMEOUT_MS,
+): Promise<void> {
+  const cfg = getSupabaseConfig();
+  if (!cfg || items.length === 0) return;
+  for (let i = 0; i < items.length; i += SUPABASE_UPSERT_BATCH) {
+    const batch = items.slice(i, i + SUPABASE_UPSERT_BATCH);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const rows = batch.map(launchToSupabaseRow);
+      await fetch(`${cfg.url}/rest/v1/launches?on_conflict=curve_address`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          apikey: cfg.key,
+          Authorization: `Bearer ${cfg.key}`,
+          Prefer: 'resolution=merge-duplicates,return=minimal',
+        },
+        body: JSON.stringify(rows),
+        signal: controller.signal,
+        cache: 'no-store',
+      });
+    } catch {
+      // Non-fatal: keep serving live RPC/in-memory results if DB write fails transiently
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
