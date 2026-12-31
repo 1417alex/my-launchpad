@@ -660,7 +660,7 @@ export async function GET(request: Request) {
   // Instant cold-start path (<200ms): return Supabase rows immediately without blocking
   // on any RPC calls or image fetches. The client fires ?backfill=1 separately if needsBackfill=true.
   if (!bypassCache && !isBackfill && getSupabaseConfig()) {
-    const dbRows = await readLaunchesFromSupabaseServer(SUPABASE_TIMEOUT_MS);
+    const dbRows = await readLaunchesFromSupabaseServer(SUPABASE_TIMEOUT_MS, { noStore: true });
     if (dbRows.length > 0) {
       const hydrated = hydrateMemoryFromLaunches(dbRows);
       cachedPayload = hydrated;
@@ -683,7 +683,7 @@ export async function GET(request: Request) {
 
   // For ?backfill=1 on a cold container, seed memory from Supabase first so we only verify missing curves.
   if (isBackfill && cachedMap.size === 0 && getSupabaseConfig()) {
-    const dbRows = await readLaunchesFromSupabaseServer(SUPABASE_TIMEOUT_MS);
+    const dbRows = await readLaunchesFromSupabaseServer(SUPABASE_TIMEOUT_MS, { noStore: true });
     if (dbRows.length > 0) {
       hydrateMemoryFromLaunches(dbRows);
     }

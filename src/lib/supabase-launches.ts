@@ -1,6 +1,6 @@
 import type { DiscoveredLaunch } from '@/lib/discover-giwa-launches';
 
-const DEFAULT_SUPABASE_TIMEOUT_MS = 2_500;
+const DEFAULT_SUPABASE_TIMEOUT_MS = 5_000;
 const SUPABASE_UPSERT_BATCH = 100;
 
 export interface SupabaseLaunchRow {
@@ -99,23 +99,27 @@ export function launchToSupabaseRow(item: DiscoveredLaunch): SupabaseLaunchRow {
 
 export async function readLaunchesFromSupabaseServer(
   timeoutMs: number = DEFAULT_SUPABASE_TIMEOUT_MS,
+  options?: { noStore?: boolean; revalidate?: number },
 ): Promise<DiscoveredLaunch[]> {
   const cfg = getSupabaseConfig();
   if (!cfg) return [];
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const useNoStore = Boolean(options?.noStore);
+  const revalidateSec = options?.revalidate ?? 15;
   try {
+    const fetchInit: RequestInit & { next?: { revalidate: number } } = {
+      method: 'GET',
+      headers: {
+        apikey: cfg.key,
+        Authorization: `Bearer ${cfg.key}`,
+      },
+      signal: controller.signal,
+      ...(useNoStore ? { cache: 'no-store' as const } : { next: { revalidate: revalidateSec } }),
+    };
     const res = await fetch(
       `${cfg.url}/rest/v1/launches?select=*&order=block_number.desc&limit=500`,
-      {
-        method: 'GET',
-        headers: {
-          apikey: cfg.key,
-          Authorization: `Bearer ${cfg.key}`,
-        },
-        signal: controller.signal,
-        cache: 'no-store',
-      },
+      fetchInit,
     );
     if (!res.ok) return [];
     const json = (await res.json()) as unknown;
