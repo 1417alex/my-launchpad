@@ -70,6 +70,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       emptyLiberty: 'No Liberty-launched curves found in this scan window yet.',
       emptyMine: 'No locally saved or created tokens found yet.',
       connectWalletHint: 'Connect your wallet or launch a token to see your tokens here.',
+      seeMore: 'See more',
     },
     swap: {
       title: 'Swap Terminal',
@@ -232,6 +233,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       emptyLiberty: 'В текущем окне сканирования пока нет запусков Liberty.',
       emptyMine: 'Сохранённых или созданных токенов пока нет.',
       connectWalletHint: 'Подключите кошелёк или создайте токен, чтобы увидеть его здесь.',
+      seeMore: 'Показать ещё',
     },
     swap: {
       title: 'Терминал обмена',
@@ -376,6 +378,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       emptyLiberty: '当前扫描范围内暂无 Liberty 启动的曲线。',
       emptyMine: '暂无本地保存或创建的代币。',
       connectWalletHint: '请连接钱包或创建代币以在此查看。',
+      seeMore: '查看更多',
     },
     swap: {
       title: '兑换终端',
@@ -520,6 +523,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       emptyLiberty: '현재 스캔 범위에 Liberty 출시 커브가 아직 없습니다.',
       emptyMine: '저장되거나 생성된 토큰이 아직 없습니다.',
       connectWalletHint: '지갑을 연결하거나 토큰을 출시하면 여기 표시됩니다.',
+      seeMore: '더 보기',
     },
     swap: {
       title: '스왑 터미널',
@@ -664,6 +668,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       emptyLiberty: 'このスキャン範囲にはまだ Liberty のカーブがありません。',
       emptyMine: '保存または作成されたトークンはまだありません。',
       connectWalletHint: 'ウォレットを接続するかトークンを作成するとここに表示されます。',
+      seeMore: 'もっと見る',
     },
     swap: {
       title: 'スワップターミナル',
@@ -808,6 +813,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       emptyLiberty: 'لا توجد منحنيات Liberty في نافذة المسح الحالية بعد.',
       emptyMine: 'لا توجد رموز محفوظة أو منشأة بعد.',
       connectWalletHint: 'اربط محفظتك أو أطلق رمزاً لعرضه هنا.',
+      seeMore: 'عرض المزيد',
     },
     swap: {
       title: 'محطة المبادلة',
@@ -952,6 +958,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       emptyLiberty: 'Aún no hay curvas de Liberty en esta ventana de escaneo.',
       emptyMine: 'Aún no hay tokens guardados o creados localmente.',
       connectWalletHint: 'Conecta tu wallet o lanza un token para verlo aquí.',
+      seeMore: 'Ver más',
     },
     swap: {
       title: 'Terminal de Swap',
@@ -1096,6 +1103,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
       emptyLiberty: 'Ainda não há curvas Liberty nesta janela de varredura.',
       emptyMine: 'Ainda não há tokens salvos ou criados localmente.',
       connectWalletHint: 'Conecte sua carteira ou lance um token para vê-lo aqui.',
+      seeMore: 'Ver mais',
     },
     swap: {
       title: 'Terminal de Swap',

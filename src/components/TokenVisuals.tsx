@@ -77,6 +77,7 @@ export function TokenAvatar({
         src={trimmedUrl}
         alt={name || symbol || 'Token logo'}
         loading="lazy"
+        decoding="async"
         onError={() => setImgFailed(true)}
         className={`shrink-0 border border-white/15 bg-graphite-100/20 object-cover shadow-inner ${sizeCls} ${className}`}
       />

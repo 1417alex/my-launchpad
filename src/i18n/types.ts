@@ -86,6 +86,7 @@ export interface TranslationDict {
     emptyLiberty: string;
     emptyMine: string;
     connectWalletHint: string;
+    seeMore: string;
   };
   swap: {
     title: string;

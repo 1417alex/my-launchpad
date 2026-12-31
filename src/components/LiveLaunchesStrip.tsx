@@ -35,6 +35,8 @@ type SortOption = 'reserve' | 'newest' | 'closest';
 type ViewMode = 'grid' | 'list';
 type GridDensity = 3 | 4;
 
+const PAGE_SIZE = 20;
+
 function progressFor(item: DiscoveredLaunch): number {
   const reserve = BigInt(item.quoteReserve || '0');
   const threshold = BigInt(item.migrationQuoteThreshold || '0');
@@ -61,6 +63,7 @@ export function LiveLaunchesStrip() {
   const [sortBy, setSortBy] = useState<SortOption>('reserve');
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [density, setDensity] = useState<GridDensity>(3);
+  const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
 
   const triggerRefresh = useCallback((force: boolean) => {
     discoverGiwaLaunches({ force }).catch(() => {
@@ -237,6 +240,15 @@ export function LiveLaunchesStrip() {
       return b.blockNumber - a.blockNumber;
     });
   }, [sourceLaunches, search, filter, sortBy]);
+
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [sourceFilter, filter, search, sortBy]);
+
+  const visibleLaunches = useMemo(
+    () => filtered.slice(0, visibleCount),
+    [filtered, visibleCount],
+  );
 
   const leaderboard = useMemo(() => {
     return [...launches]
@@ -555,7 +567,7 @@ export function LiveLaunchesStrip() {
           {/* Full-Bleed Visual Grid View */}
           {filtered.length > 0 && viewMode === 'grid' && (
             <div className={`grid ${gridColsCls}`}>
-              {filtered.map((item) => {
+              {visibleLaunches.map((item) => {
                 const reserve = BigInt(item.quoteReserve || '0');
                 const pct = progressFor(item);
                 const isGraduated = item.status === 3;
@@ -694,7 +706,7 @@ export function LiveLaunchesStrip() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-graphite-100 bg-surface">
-                  {filtered.map((item) => {
+                  {visibleLaunches.map((item) => {
                     const reserve = BigInt(item.quoteReserve || '0');
                     const pct = progressFor(item);
                     const isGraduated = item.status === 3;
@@ -768,6 +780,22 @@ export function LiveLaunchesStrip() {
                   })}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {/* Centered Theme-Aware "See more" Pagination */}
+          {filtered.length > visibleCount && (
+            <div className="flex justify-center pt-2">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((n) => n + PAGE_SIZE)}
+                className="inline-flex items-center gap-2 rounded-lg border border-graphite-100 bg-canvas px-6 py-2.5 text-xs sm:text-sm font-medium text-graphite-900 transition hover:border-accent-600 hover:bg-accent-50 hover:text-accent-600"
+              >
+                <span>{t.discover.seeMore}</span>
+                <span dir="ltr" className="font-mono text-[11px] text-graphite-500">
+                  ({visibleLaunches.length} / {filtered.length})
+                </span>
+              </button>
             </div>
           )}
         </section>
