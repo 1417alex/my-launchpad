@@ -53,6 +53,11 @@ export function LiveLaunchesStrip({
   const { t } = useI18n();
   const { address } = useWallet();
   const hasSsrLaunches = initialLaunches.length > 0;
+  const seededSsrRef = useRef<boolean>(false);
+  if (hasSsrLaunches && !seededSsrRef.current && typeof window !== 'undefined') {
+    seededSsrRef.current = true;
+    seedDiscoveryLaunches(initialLaunches);
+  }
   const [launches, setLaunches] = useState<DiscoveredLaunch[]>(initialLaunches);
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [createdEntries, setCreatedEntries] = useState<SavedCurveEntry[]>([]);

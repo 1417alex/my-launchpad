@@ -107,8 +107,63 @@ let currentSnapshot: DiscoverySnapshot = {
 
 const listeners = new Set<DiscoveryListener>();
 
+/**
+ * Single non-shrinking merge helper keyed by lowercase curveAddress.
+ * - Never downgrades status (e.g. Migrated 3 -> Active 1).
+ * - Never overwrites a non-zero quoteReserve with '0' at the same status.
+ * - Never drops configId, creator, metadataURI, or imageUrl when incoming omits them.
+ */
+export function mergeLaunches(
+  existing: ReadonlyArray<DiscoveredLaunch>,
+  incoming: ReadonlyArray<DiscoveredLaunch>,
+): DiscoveredLaunch[] {
+  const map = new Map<string, DiscoveredLaunch>();
+  for (const item of existing) {
+    if (item && item.curveAddress) {
+      map.set(item.curveAddress.toLowerCase(), item);
+    }
+  }
+  for (const next of incoming) {
+    if (!next || !next.curveAddress) continue;
+    const key = next.curveAddress.toLowerCase();
+    const prev = map.get(key);
+    if (!prev) {
+      map.set(key, next);
+      continue;
+    }
+    let keepReserve = next.quoteReserve;
+    let keepStatus = next.status;
+    try {
+      const inRes = BigInt(next.quoteReserve || '0');
+      const prevRes = BigInt(prev.quoteReserve || '0');
+      if (inRes === 0n && prevRes > 0n && next.status === prev.status) {
+        keepReserve = prev.quoteReserve;
+      }
+      if (prev.status > next.status) {
+        keepStatus = prev.status;
+      }
+    } catch {
+      // keep next
+    }
+    map.set(key, {
+      ...next,
+      status: keepStatus,
+      quoteReserve: keepReserve,
+      blockNumber: Math.max(prev.blockNumber, next.blockNumber),
+      creator: next.creator || prev.creator,
+      configId: next.configId !== undefined && next.configId !== '' ? next.configId : prev.configId,
+      metadataURI: next.metadataURI || prev.metadataURI,
+      imageUrl: next.imageUrl || prev.imageUrl,
+    });
+  }
+  return Array.from(map.values()).sort((a, b) => b.blockNumber - a.blockNumber);
+}
+
 function emitSnapshot(partial: Partial<DiscoverySnapshot>): void {
-  currentSnapshot = { ...currentSnapshot, ...partial };
+  const mergedPartial = partial.launches
+    ? { ...partial, launches: mergeLaunches(currentSnapshot.launches, partial.launches) }
+    : partial;
+  currentSnapshot = { ...currentSnapshot, ...mergedPartial };
   for (const listener of listeners) {
     try {
       listener(currentSnapshot);
@@ -138,43 +193,7 @@ export function getDiscoverySnapshot(): DiscoverySnapshot {
  */
 export function seedDiscoveryLaunches(launches: ReadonlyArray<DiscoveredLaunch>): void {
   if (!launches || launches.length === 0) return;
-  const map = new Map<string, DiscoveredLaunch>();
-  for (const existing of currentSnapshot.launches) {
-    map.set(existing.curveAddress.toLowerCase(), existing);
-  }
-  for (const incoming of launches) {
-    const key = incoming.curveAddress.toLowerCase();
-    const prev = map.get(key);
-    if (!prev) {
-      map.set(key, incoming);
-      continue;
-    }
-    let keepReserve = incoming.quoteReserve;
-    let keepStatus = incoming.status;
-    try {
-      const inRes = BigInt(incoming.quoteReserve || '0');
-      const prevRes = BigInt(prev.quoteReserve || '0');
-      if (inRes === 0n && prevRes > 0n && incoming.status === prev.status) {
-        keepReserve = prev.quoteReserve;
-      }
-      if (prev.status > incoming.status) {
-        keepStatus = prev.status;
-      }
-    } catch {
-      // keep incoming
-    }
-    map.set(key, {
-      ...incoming,
-      status: keepStatus,
-      quoteReserve: keepReserve,
-      blockNumber: Math.max(prev.blockNumber, incoming.blockNumber),
-      ...(incoming.creator ? {} : prev.creator ? { creator: prev.creator } : {}),
-      ...(incoming.configId !== undefined ? {} : prev.configId !== undefined ? { configId: prev.configId } : {}),
-      ...(incoming.metadataURI ? {} : prev.metadataURI ? { metadataURI: prev.metadataURI } : {}),
-      ...(incoming.imageUrl ? {} : prev.imageUrl ? { imageUrl: prev.imageUrl } : {}),
-    });
-  }
-  const sorted = Array.from(map.values()).sort((a, b) => b.blockNumber - a.blockNumber);
+  const sorted = mergeLaunches(currentSnapshot.launches, launches);
   const now = Date.now();
   memoryCache = { fetchedAt: now, launches: sorted };
   emitSnapshot({
@@ -301,10 +320,12 @@ function readLocalCache(allowStale = false): CachePayload | null {
 }
 
 function writeLocalCache(payload: CachePayload): void {
-  memoryCache = payload;
+  const merged = mergeLaunches(memoryCache?.launches ?? [], payload.launches);
+  const safePayload: CachePayload = { fetchedAt: payload.fetchedAt, launches: merged };
+  memoryCache = safePayload;
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(payload));
+    window.localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(safePayload));
   } catch {
     // ignore quota errors
   }
@@ -727,11 +748,11 @@ async function runDiscoveryScan(
     serverPromise,
     new Promise<void>((resolve) => setTimeout(resolve, 3_500)),
   ]);
-  if (serverSucceeded) {
-    return Array.from(discoveredMap.values()).sort((a, b) => b.blockNumber - a.blockNumber);
+  if (serverSucceeded || (!force && currentSnapshot.launches.length > 0)) {
+    return mergeLaunches(currentSnapshot.launches, Array.from(discoveredMap.values()));
   }
 
-  // Fallback: start client discovery if /api/launches didn't respond within 3.5s
+  // Fallback: start client discovery only when store is genuinely empty and /api/launches didn't respond within 3.5s
   const latestHex = await queuedRpcPost<string>('eth_blockNumber', [], rpcUrl).catch(() => null);
   if (!latestHex || !/^0x[0-9a-fA-F]+$/.test(latestHex)) {
     const serverRes = await serverPromise;
