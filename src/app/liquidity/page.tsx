@@ -17,15 +17,19 @@ import { useWallet } from '@/components/WalletProvider';
 import { useI18n } from '@/i18n/I18nProvider';
 import { getExplorerAddressUrl, getExplorerTxUrl } from '@/config/chain';
 import {
+  ALMM_ACTIVE_BIN_SELECTORS,
   AMMORA_GIWA_ALMM_POSITION_MANAGER,
+  CURVE_POOL_GETTER_SELECTORS,
   GIWA_WETH_ADDRESS,
   LAST_CURVE_ADDRESS_STORAGE_KEY,
   RPC_BUSY_MSG,
   assertAddress,
   decodeAddress,
+  decodeInt24,
   decodeRevertReason,
   decodeString,
   decodeUint256,
+  queuedRpcPost,
   encodeAlmmAddLiquidityToPosition,
   encodeAlmmCreatePosition,
   encodeAlmmRemoveLiquidity,
@@ -115,6 +119,135 @@ function isRevertLike(msg: string): boolean {
   return /revert|call exception|invalid opcode|execution reverted|missing revert data/i.test(msg);
 }
 
+interface LogLike {
+  address?: string;
+  topics?: ReadonlyArray<string>;
+  data?: string;
+}
+
+function extractCandidateAddressesFromLogs(
+  logs: ReadonlyArray<LogLike>,
+  excludeLower: ReadonlySet<string>,
+): `0x${string}`[] {
+  const out: `0x${string}`[] = [];
+  const seen = new Set<string>();
+  const push = (raw: string) => {
+    const cleaned = raw.trim().toLowerCase();
+    if (!/^0x[0-9a-f]{40}$/.test(cleaned)) return;
+    if (excludeLower.has(cleaned) || seen.has(cleaned)) return;
+    seen.add(cleaned);
+    out.push(cleaned as `0x${string}`);
+  };
+  for (const log of logs) {
+    if (log.address) push(log.address);
+    for (const topic of (log.topics ?? []).slice(1)) {
+      if (/^0x0{24}[0-9a-fA-F]{40}$/i.test(topic)) {
+        push(`0x${topic.slice(26)}`);
+      }
+    }
+    const data = log.data ?? '';
+    if (data.startsWith('0x') && data.length >= 66) {
+      const body = data.slice(2);
+      for (let i = 0; i + 64 <= body.length; i += 64) {
+        const word = body.slice(i, i + 64);
+        if (/^0{24}[0-9a-fA-F]{40}$/i.test(word)) {
+          push(`0x${word.slice(24)}`);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+async function resolvePoolActiveBinId(poolAddr: `0x${string}`): Promise<number | null> {
+  const settled = await Promise.allSettled(
+    ALMM_ACTIVE_BIN_SELECTORS.map((sel) => ethCall(poolAddr, sel as `0x${string}`, undefined, true)),
+  );
+  for (const res of settled) {
+    if (res.status !== 'fulfilled') continue;
+    const binId = decodeInt24(res.value);
+    if (binId !== null) return binId;
+  }
+  return null;
+}
+
+async function resolveGraduatedPoolAddress(
+  curveAddr: `0x${string}`,
+  baseToken: `0x${string}`,
+  quoteToken: `0x${string}`,
+  receiptLogs?: ReadonlyArray<LogLike>,
+): Promise<{ pool: `0x${string}`; activeBinId: number | null; source: string } | null> {
+  const exclude = new Set<string>([
+    ZERO_ADDRESS,
+    curveAddr.toLowerCase(),
+    baseToken.toLowerCase(),
+    quoteToken.toLowerCase(),
+    AMMORA_GIWA_ALMM_POSITION_MANAGER.toLowerCase(),
+  ]);
+
+  // 1. Direct view getters on the curve contract (fastest, most authoritative)
+  const getterSettled = await Promise.allSettled(
+    CURVE_POOL_GETTER_SELECTORS.map((sel) => ethCall(curveAddr, sel as `0x${string}`, undefined, true)),
+  );
+  for (const res of getterSettled) {
+    if (res.status !== 'fulfilled') continue;
+    const hex = res.value;
+    if (!hex || hex === '0x' || hex.length < 66) continue;
+    const addr = decodeAddress(hex).toLowerCase() as `0x${string}`;
+    if (!/^0x[0-9a-f]{40}$/.test(addr) || exclude.has(addr)) continue;
+    const activeBinId = await resolvePoolActiveBinId(addr);
+    return { pool: addr, activeBinId, source: 'curve contract' };
+  }
+
+  // 2. Fallback: inspect migration receipt logs (if available) or recent curve logs
+  const logsToScan: LogLike[] = [];
+  if (receiptLogs && receiptLogs.length > 0) {
+    logsToScan.push(...receiptLogs);
+  } else {
+    try {
+      const latestHex = await queuedRpcPost<string>('eth_blockNumber', []);
+      if (latestHex && /^0x[0-9a-fA-F]+$/.test(latestHex)) {
+        const latest = BigInt(latestHex);
+        const from = latest > 100_000n ? latest - 100_000n : 0n;
+        const logs = await queuedRpcPost<LogLike[]>('eth_getLogs', [
+          {
+            address: curveAddr,
+            fromBlock: `0x${from.toString(16)}`,
+            toBlock: latestHex,
+          },
+        ]);
+        if (Array.isArray(logs)) logsToScan.push(...logs);
+      }
+    } catch {
+      // ignore log probe failure
+    }
+  }
+
+  if (logsToScan.length > 0) {
+    const candidates = extractCandidateAddressesFromLogs(logsToScan, exclude);
+    // Prefer a candidate that responds to an ALMM active-bin getter
+    for (const cand of candidates) {
+      const activeBinId = await resolvePoolActiveBinId(cand);
+      if (activeBinId !== null) {
+        return { pool: cand, activeBinId, source: 'migration event logs' };
+      }
+    }
+    // Otherwise pick the first candidate that has deployed contract bytecode
+    for (const cand of candidates.slice(0, 6)) {
+      try {
+        const code = await queuedRpcPost<string>('eth_getCode', [cand, 'latest']);
+        if (code && code !== '0x' && code.length > 10) {
+          return { pool: cand, activeBinId: null, source: 'migration event logs' };
+        }
+      } catch {
+        // skip
+      }
+    }
+  }
+
+  return null;
+}
+
 function LiquidityContent() {
   const searchParams = useSearchParams();
   const initialCurve = searchParams.get('curve')?.trim() || '';
@@ -144,7 +277,9 @@ function LiquidityContent() {
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const [poolAddress, setPoolAddress] = useState('');
-  const [positionId, setPositionId] = useState('1');
+  const [poolResolveStatus, setPoolResolveStatus] = useState<'idle' | 'loading' | 'found' | 'not_found'>('idle');
+  const [poolResolveNote, setPoolResolveNote] = useState<string | null>(null);
+  const [positionId, setPositionId] = useState('');
   const [baseAmountInput, setBaseAmountInput] = useState('');
   const [wethAmountInput, setWethAmountInput] = useState('0.001');
   const [removePct, setRemovePct] = useState<25 | 50 | 100>(100);
@@ -276,6 +411,30 @@ function LiquidityContent() {
       setShowOverridePanel(false);
       setManualApproveToken(baseToken);
       setManualApproveDecimals(String(baseDecimals));
+      if (next.status === 3) {
+        setPoolAddress('');
+        setPoolResolveStatus('loading');
+        setPoolResolveNote('Auto-resolving graduated ALMM pool address…');
+        void resolveGraduatedPoolAddress(curveAddr, next.baseToken, next.quoteToken).then((found) => {
+          if (found) {
+            setPoolAddress(found.pool);
+            setPoolResolveStatus('found');
+            if (found.activeBinId !== null) {
+              setBinIdInput(String(found.activeBinId));
+              setPoolResolveNote(`Auto-resolved from ${found.source} (active Bin ID: ${found.activeBinId}).`);
+            } else {
+              setPoolResolveNote(`Auto-resolved from ${found.source}.`);
+            }
+          } else {
+            setPoolResolveStatus('not_found');
+            setPoolResolveNote('Could not auto-detect pool address — paste the ALMM pool address from the migration tx on GIWA Explorer.');
+          }
+        });
+      } else {
+        setPoolAddress('');
+        setPoolResolveStatus('idle');
+        setPoolResolveNote(null);
+      }
 
       const updated = upsertSavedCurve({
         curveAddress: curveAddr,
@@ -498,6 +657,25 @@ function LiquidityContent() {
         setPoolFilterTab('ready');
         setCurveInput(curveAddr);
         userSelectedManuallyRef.current = true;
+        setPoolResolveStatus('loading');
+        setPoolResolveNote('Auto-resolving graduated ALMM pool address from migration tx…');
+        void resolveGraduatedPoolAddress(
+          curveAddr,
+          snapshot.baseToken,
+          snapshot.quoteToken,
+          receipt.logs,
+        ).then((found) => {
+          if (found) {
+            setPoolAddress(found.pool);
+            setPoolResolveStatus('found');
+            if (found.activeBinId !== null) {
+              setBinIdInput(String(found.activeBinId));
+              setPoolResolveNote(`Auto-resolved from ${found.source} (active Bin ID: ${found.activeBinId}).`);
+            } else {
+              setPoolResolveNote(`Auto-resolved from ${found.source}.`);
+            }
+          }
+        });
         void loadCurveStatus(curveAddr);
         void runDiscovery(true);
       }
@@ -727,10 +905,13 @@ function LiquidityContent() {
         await simulateEthCall(address, AMMORA_GIWA_ALMM_POSITION_MANAGER, data);
       } catch (simErr) {
         const reason = decodeRevertReason(simErr);
+        const isGenericRevert = !reason || /^execution reverted$/i.test(reason.trim());
         throw new Error(
-          reason
-            ? `Deposit simulation reverted: ${reason}`
-            : 'Deposit simulation reverted — verify the pool address / position ID and token balances.',
+          isGenericRevert
+            ? addMode === 'existing'
+              ? 'Deposit simulation reverted — verify that you own this Position ID and that it belongs to the selected pool, or switch to Create New Position.'
+              : 'Deposit simulation reverted — verify the graduated ALMM pool address, Bin ID, and token balances.'
+            : `Deposit simulation reverted: ${reason}`,
         );
       }
 
@@ -1418,6 +1599,19 @@ function LiquidityContent() {
                       placeholder="0x... ALMM pool address"
                       className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 font-mono text-xs sm:text-sm text-graphite-900"
                     />
+                    {poolResolveNote && (
+                      <p
+                        className={`text-[11px] ${
+                          poolResolveStatus === 'found'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : poolResolveStatus === 'not_found'
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-graphite-500'
+                        }`}
+                      >
+                        {poolResolveNote}
+                      </p>
+                    )}
                   </label>
                 ) : (
                   <label className="block space-y-1.5">

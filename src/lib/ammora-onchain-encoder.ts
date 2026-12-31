@@ -69,6 +69,27 @@ export const SELECTORS = {
   almmRemoveLiquidity: '0x5e1cf87b',
 } as const;
 
+/** Verified Keccak-256 4-byte selectors for probing a graduated curve's ALMM pool address. */
+export const CURVE_POOL_GETTER_SELECTORS = [
+  '0x16f0115b', // pool()
+  '0x81975f28', // migratedPool()
+  '0xe9c1e775', // almmPool()
+  '0x35deefb7', // graduatedPool()
+  '0x1899b506', // ammPool()
+  '0x13cd9aeb', // destinationPool()
+  '0xe60e2417', // targetPool()
+  '0x3737bcb4', // lpPool()
+] as const;
+
+/** Verified Keccak-256 4-byte selectors for probing an ALMM pool's active bin ID (int24). */
+export const ALMM_ACTIVE_BIN_SELECTORS = [
+  '0xaeffe6a0', // activeBinId()
+  '0x65adb7c8', // activeId()
+  '0xdbe65edc', // getActiveId()
+  '0x56cf80a2', // currentBinId()
+  '0xa625f787', // activeBin()
+] as const;
+
 export type CurveReadFn =
   | 'baseToken'
   | 'quoteToken'
@@ -471,6 +492,19 @@ export function decodeQuoteExactInput(hex: string): QuoteExactInputResult {
     nextSqrtPrice: word(3),
     fee: word(4),
   };
+}
+
+/** Decodes a signed ABI int24 word into a JavaScript integer, or null if invalid/empty. */
+export function decodeInt24(hex: string): number | null {
+  const cleaned = hex.trim();
+  if (!cleaned || cleaned === '0x') return null;
+  const body = cleaned.startsWith('0x') ? cleaned.slice(2) : cleaned;
+  if (body.length < 64 || !/^[0-9a-fA-F]+$/.test(body.slice(0, 64))) return null;
+  const raw = BigInt(`0x${body.slice(0, 64)}`);
+  const two256 = 1n << 256n;
+  const signed = raw >= 1n << 255n ? raw - two256 : raw;
+  if (signed < -8388608n || signed > 8388607n) return null;
+  return Number(signed);
 }
 
 export function decodeUint256(hex: string): bigint {

@@ -33,15 +33,17 @@ const SCAN_BLOCKS = 400_000n;
 const PRIMARY_CHUNK = 50_000n;
 const MID_FALLBACK_CHUNK = 10_000n;
 const MIN_FALLBACK_CHUNK = 2_500n;
-const MAX_OTHER_CURVES = 80;
-const VERIFY_CONCURRENCY = 8;
-const RPC_TIMEOUT_MS = 8_000;
+const MAX_OTHER_CURVES = 100;
+const MIN_EXPECTED_CURVES_FOR_INCREMENTAL = 60;
+const VERIFY_CONCURRENCY = 10;
+const RPC_TIMEOUT_MS = 6_500;
 const LOG_CONCURRENCY = 4;
-const LOG_SCAN_BUDGET_MS = 8_000;
-const TOTAL_SCAN_BUDGET_MS = 18_000;
+const LOG_SCAN_BUDGET_MS = 10_000;
+const TOTAL_SCAN_BUDGET_MS = 22_000;
 const IMAGE_RESOLUTION_BUDGET_MS = 2_000;
 const TIP_OVERLAP_BLOCKS = 64n;
 const SUPABASE_TIMEOUT_MS = 2_500;
+const SUPABASE_UPSERT_BATCH = 100;
 
 interface SupabaseLaunchRow {
   curve_address: string;
@@ -91,7 +93,8 @@ function rowToDiscoveredLaunch(row: SupabaseLaunchRow): DiscoveredLaunch | null 
       ? Number.parseInt(row.block_number, 10)
       : Number(row.block_number ?? 0);
   const blockNumber = Number.isFinite(bnRaw) && bnRaw >= 0 ? bnRaw : 0;
-  const status = row.status === 1 || row.status === 2 || row.status === 3 ? row.status : 1;
+  const statusNum = Number(row.status);
+  const status = statusNum === 1 || statusNum === 2 || statusNum === 3 ? statusNum : 1;
   const decRaw = Number(row.decimals ?? 9);
   const baseDecimals = Number.isInteger(decRaw) && decRaw >= 0 && decRaw <= 18 ? decRaw : 9;
   const symbol = (row.symbol || 'TOKEN').trim() || 'TOKEN';
@@ -174,26 +177,29 @@ async function readLaunchesFromSupabase(): Promise<DiscoveredLaunch[]> {
 async function upsertLaunchesToSupabase(items: ReadonlyArray<DiscoveredLaunch>): Promise<void> {
   const cfg = getSupabaseConfig();
   if (!cfg || items.length === 0) return;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), SUPABASE_TIMEOUT_MS);
-  try {
-    const rows = items.map(launchToSupabaseRow);
-    await fetch(`${cfg.url}/rest/v1/launches?on_conflict=curve_address`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        apikey: cfg.key,
-        Authorization: `Bearer ${cfg.key}`,
-        Prefer: 'resolution=merge-duplicates,return=minimal',
-      },
-      body: JSON.stringify(rows),
-      signal: controller.signal,
-      cache: 'no-store',
-    });
-  } catch {
-    // Non-fatal: keep serving live RPC/in-memory results if DB write fails transiently
-  } finally {
-    clearTimeout(timer);
+  for (let i = 0; i < items.length; i += SUPABASE_UPSERT_BATCH) {
+    const batch = items.slice(i, i + SUPABASE_UPSERT_BATCH);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), SUPABASE_TIMEOUT_MS);
+    try {
+      const rows = batch.map(launchToSupabaseRow);
+      await fetch(`${cfg.url}/rest/v1/launches?on_conflict=curve_address`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          apikey: cfg.key,
+          Authorization: `Bearer ${cfg.key}`,
+          Prefer: 'resolution=merge-duplicates,return=minimal',
+        },
+        body: JSON.stringify(rows),
+        signal: controller.signal,
+        cache: 'no-store',
+      });
+    } catch {
+      // Non-fatal: keep serving live RPC/in-memory results if DB write fails transiently
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 
@@ -496,16 +502,18 @@ async function verifyCurve(
   cand: ParsedCandidate,
   rpcUrl: string,
 ): Promise<DiscoveredLaunch | null> {
-  const curveRes = await batchEthCalls(
-    [
-      { to: cand.addr, data: encodeCurveRead('status') },
-      { to: cand.addr, data: encodeCurveRead('baseToken') },
-      { to: cand.addr, data: encodeCurveRead('quoteReserve') },
-      { to: cand.addr, data: encodeCurveRead('migrationQuoteThreshold') },
-    ],
-    rpcUrl,
-  );
-  const statusHex = curveRes[0] ?? null;
+  const curveCalls = [
+    { to: cand.addr, data: encodeCurveRead('status') },
+    { to: cand.addr, data: encodeCurveRead('baseToken') },
+    { to: cand.addr, data: encodeCurveRead('quoteReserve') },
+    { to: cand.addr, data: encodeCurveRead('migrationQuoteThreshold') },
+  ] as const;
+  let curveRes = await batchEthCalls(curveCalls, rpcUrl);
+  let statusHex = curveRes[0] ?? null;
+  if (!statusHex || statusHex === '0x') {
+    curveRes = await batchEthCalls(curveCalls, rpcUrl);
+    statusHex = curveRes[0] ?? null;
+  }
   if (!statusHex || statusHex === '0x') return null;
   const status = Number(decodeUint256(statusHex));
   if (!(status === 1 || status === 2 || status === 3)) return null;
@@ -644,8 +652,14 @@ async function scanLaunchesServer(incrementalOnly = false): Promise<CachedRespon
     }
   }
 
-  // Step 3: Verify metadata for up to MAX_OTHER_CURVES most recent other Ammora curves
-  const selectedOthers = otherCandidates.slice(0, MAX_OTHER_CURVES);
+  // Step 3: Verify unverified non-Liberty curves FIRST so backfills fill missing Active/Ready/Migrated curves
+  const unverifiedOthers = otherCandidates.filter(
+    (c) => !cachedMap.has(c.addr.toLowerCase()),
+  );
+  const knownOthers = otherCandidates.filter((c) =>
+    cachedMap.has(c.addr.toLowerCase()),
+  );
+  const selectedOthers = [...unverifiedOthers, ...knownOthers].slice(0, MAX_OTHER_CURVES);
   for (
     let i = 0;
     i < selectedOthers.length && Date.now() < totalDeadline;
@@ -660,19 +674,9 @@ async function scanLaunchesServer(incrementalOnly = false): Promise<CachedRespon
     }
   }
 
-  // Return all Liberty curves plus the top MAX_OTHER_CURVES most recent Ammora curves from warm cache
-  const allVerified = Array.from(cachedMap.values());
-  const libertyVerified = allVerified
-    .filter((l) => l.configId === LIBERTY_CONFIG_ID)
-    .sort((a, b) => b.blockNumber - a.blockNumber);
-  const otherVerified = allVerified
-    .filter((l) => l.configId !== LIBERTY_CONFIG_ID)
-    .sort((a, b) => b.blockNumber - a.blockNumber)
-    .slice(0, MAX_OTHER_CURVES);
-
-  const merged = [...libertyVerified, ...otherVerified].sort(
-    (a, b) => b.blockNumber - a.blockNumber,
-  );
+  // Preserve ALL persisted/verified rows from cachedMap (do NOT truncate Supabase rows down to MAX_OTHER_CURVES)
+  const merged = Array.from(cachedMap.values()).sort((a, b) => b.blockNumber - a.blockNumber);
+  const libertyVerified = merged.filter((l) => l.configId === LIBERTY_CONFIG_ID);
 
   // Best-effort parallel image resolution with strict 2s total wall-clock cap
   // so slow external metadata hosts never stall a cold /api/launches response.
@@ -734,7 +738,10 @@ export async function GET(request: Request) {
       cachedPayload = hydrated;
       cachedAt = Date.now();
       if (!inFlightRefresh) {
-        const bgRefresh = scanLaunchesServer(true)
+        const hasMigrated = dbRows.some((r) => r.status === 3);
+        const shouldUseIncremental =
+          dbRows.length >= MIN_EXPECTED_CURVES_FOR_INCREMENTAL && hasMigrated;
+        const bgRefresh = scanLaunchesServer(shouldUseIncremental)
           .then((fresh) => {
             if (fresh.launches.length > 0) {
               cachedPayload = fresh;
@@ -760,7 +767,12 @@ export async function GET(request: Request) {
   }
 
   if (!inFlightRefresh || bypassCache) {
-    const useIncremental = bypassCache && lastTipBlock !== null;
+    const hasMigratedInMem = Array.from(cachedMap.values()).some((r) => r.status === 3);
+    const useIncremental =
+      bypassCache &&
+      lastTipBlock !== null &&
+      cachedMap.size >= MIN_EXPECTED_CURVES_FOR_INCREMENTAL &&
+      hasMigratedInMem;
     const refreshPromise = scanLaunchesServer(useIncremental)
       .then((fresh) => {
         if (fresh.launches.length > 0) {
