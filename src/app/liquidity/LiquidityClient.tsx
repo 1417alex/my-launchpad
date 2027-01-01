@@ -1827,7 +1827,7 @@ function LiquidityContent({ initialLaunches = [] }: { initialLaunches?: Discover
       if (!topReady) return;
       autoSelectedReadyRef.current = true;
       setCurveInput(topReady.curveAddress);
-      void loadCurveStatus(topReady.curveAddress);
+      void loadCurveStatus(topReady.curveAddress, topReady);
     }
   }, [readyPools, loadCurveStatus]);
 
@@ -2614,7 +2614,10 @@ function LiquidityContent({ initialLaunches = [] }: { initialLaunches?: Discover
       : 0;
 
   const badge = snapshot ? friendlyStatusBadge(snapshot.status) : null;
-  const isGraduated = snapshot?.status === 3;
+  const selectedCatalogPool = allPools.find(
+    (p) => p.curveAddress.toLowerCase() === curveInput.trim().toLowerCase(),
+  );
+  const isGraduated = snapshot ? snapshot.status === 3 : selectedCatalogPool?.status === 3;
   const showLiquidityForm = isGraduated || showOverridePanel;
   const resolvingPool = poolResolveStatus === 'loading';
   const refreshBusy = discovering || busy || resolvingPool;
