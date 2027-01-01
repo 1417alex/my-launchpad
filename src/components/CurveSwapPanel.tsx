@@ -115,22 +115,8 @@ function isTransientRpcError(msg: string): boolean {
  * 3) First available saved/discovered curve (fallback when zero active curves exist).
  */
 function pickDefaultCurveAddress(saved: Array<{ curveAddress: string; status?: number }>): string {
-  const discovered = getDiscoverySnapshot().launches;
-  const activeDiscovered = discovered
-    .filter((l) => l.status === 1)
-    .sort((a, b) => {
-      const ra = BigInt(a.quoteReserve || '0');
-      const rb = BigInt(b.quoteReserve || '0');
-      if (rb > ra) return 1;
-      if (rb < ra) return -1;
-      return b.blockNumber - a.blockNumber;
-    });
-  if (activeDiscovered[0]) return activeDiscovered[0].curveAddress;
-
-  const activeSaved = saved.find((c) => c.status === 1);
-  if (activeSaved) return activeSaved.curveAddress;
-
-  return saved[0]?.curveAddress ?? discovered[0]?.curveAddress ?? '';
+  const firstActive = saved.find((c) => c.status === 1);
+  return firstActive ? firstActive.curveAddress : '';
 }
 
 export function CurveSwapPanel({
@@ -267,14 +253,13 @@ export function CurveSwapPanel({
         const outSymbol = baseForQuote ? 'WETH' : info.baseSymbol;
         const feeSymbol = baseForQuote ? info.baseSymbol : 'WETH';
         const feeDecimals = baseForQuote ? info.baseDecimals : 18;
-        const summary = `Est. output: ${formatUnits(parsed.amountOut, outDecimals, 6)} ${outSymbol} · Fee: ${formatUnits(parsed.fee, feeDecimals, 10)} ${feeSymbol}`;
         if (parsed.amountLeft > 0n) {
-          setStatusMsg(summary);
+          setStatusMsg(null);
           setErrorMsg(
             `Partial fill warning: ${formatUnits(parsed.amountLeft, feeDecimals, 10)} ${feeSymbol} would remain unfilled (allowPartialFill is false, so this swap would revert). Reduce the amount.`,
           );
         } else {
-          setStatusMsg(summary);
+          setStatusMsg(null);
           setErrorMsg(null);
         }
       } catch (err) {
@@ -300,13 +285,22 @@ export function CurveSwapPanel({
       setDiscovering(true);
       try {
         await discoverGiwaLaunches({ force });
-        setDiscoveredLaunches(getDiscoverySnapshot().launches);
+        const liveLaunches = getDiscoverySnapshot().launches;
+        setDiscoveredLaunches(liveLaunches);
         const refreshed = readSavedCurves();
         setSavedCurves(refreshed);
         setCurveInput((prev) => {
-          if (prev.trim()) return prev;
-          if (initialCurveAddress?.trim()) return initialCurveAddress.trim();
-          return pickDefaultCurveAddress(refreshed);
+          if (initialCurveAddress?.trim()) return prev.trim() || initialCurveAddress.trim();
+          const merged = [
+            ...liveLaunches.map((l) => ({ curveAddress: l.curveAddress, status: l.status ?? 0 })),
+            ...refreshed.map((c) => ({ curveAddress: c.curveAddress, status: c.status ?? 0 })),
+          ];
+          const trimmed = prev.trim();
+          if (trimmed) {
+            const match = merged.find((c) => c.curveAddress.toLowerCase() === trimmed.toLowerCase());
+            if (!match || match.status === 1) return prev;
+          }
+          return pickDefaultCurveAddress(merged) || prev;
         });
       } catch (err) {
         setSavedCurves(readSavedCurves());
@@ -527,6 +521,7 @@ export function CurveSwapPanel({
   }
 
   function handleSwitchSide(nextSide: 'buy' | 'sell') {
+    setActivePresetPct(null);
     if (nextSide === side) return;
     setSide(nextSide);
     setQuoteResult(null);
@@ -1125,11 +1120,29 @@ export function CurveSwapPanel({
         if ((!existing.symbol || existing.symbol === 'TOKEN') && l.symbol) existing.symbol = l.symbol;
       }
     }
-    return Array.from(byAddr.values()).filter((c) => {
-      const isCurrent = c.curveAddress.toLowerCase() === currentLower;
-      return c.status === 1 || isCurrent;
-    });
+    return Array.from(byAddr.values())
+      .filter((c) => {
+        const isCurrent = c.curveAddress.toLowerCase() === currentLower;
+        return c.status === 1 || isCurrent;
+      })
+      .sort((a, b) => {
+        const aActive = a.status === 1 ? 0 : 1;
+        const bActive = b.status === 1 ? 0 : 1;
+        return aActive - bActive;
+      });
   }, [savedCurves, discoveredLaunches, curveInput]);
+
+  useEffect(() => {
+    if (!curveInfo || curveInfo.status !== 1) return;
+    if (!amountInput.trim()) {
+      setQuoteResult(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void fetchQuote(curveInfo, side, amountInput, true);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [curveInfo, side, amountInput, fetchQuote]);
 
   const lastEmittedCurveRef = useRef<string | null>(null);
 
