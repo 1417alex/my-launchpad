@@ -185,8 +185,7 @@ export async function readLaunchesFromSupabaseServer(
     // Never leak key values in diagnostic logs or API payloads
     const safeMsg = rawMsg
       .replace(cfg.key, '[REDACTED]')
-      .replace(/[
-]+/g, ' ')
+      .replace(/[\r\n]+/g, ' ')
       .trim()
       .slice(0, 120);
     lastSupabaseError = errName === 'AbortError' ? 'abort-timeout' : `fetch-${errName}: ${safeMsg}`;
