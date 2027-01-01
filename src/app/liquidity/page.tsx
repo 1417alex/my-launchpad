@@ -316,8 +316,10 @@ function hexContainsAddress(hex: string | undefined | null, targetAddr: string):
 }
 
 function decodeTopicAddress(topic: string | undefined): `0x${string}` | null {
-  if (!topic || !/^0x0{24}[0-9a-fA-F]{40}$/i.test(topic)) return null;
-  return `0x${topic.slice(26).toLowerCase()}` as `0x${string}`;
+  if (!topic || !/^0x[0-9a-fA-F]{40,64}$/i.test(topic)) return null;
+  const addr = `0x${topic.slice(-40).toLowerCase()}`;
+  if (addr === ZERO_ADDRESS) return null;
+  return addr as `0x${string}`;
 }
 
 function findClv3PoolInPositionCreatedLogs(
@@ -349,6 +351,7 @@ async function resolvePoolViaClv3Factory(
   baseToken: `0x${string}`,
   quoteToken: `0x${string}`,
   exclude: ReadonlySet<string>,
+  diag?: { factoryLogs: number; lastErr: string | null },
 ): Promise<`0x${string}` | null> {
   loadClv3PoolIndexFromStorage();
   const baseLower = baseToken.toLowerCase();
@@ -365,36 +368,71 @@ async function resolvePoolViaClv3Factory(
   const cachedHit = pickCached();
   if (cachedHit) return cachedHit;
 
+  const shortErr = (err: unknown): string => {
+    const raw = err instanceof Error ? err.message : String(err || 'rpc error');
+    return raw.slice(0, 60);
+  };
+
   try {
     const latestHex = await queuedRpcPost<string>('eth_blockNumber', []);
-    if (!latestHex || !/^0x[0-9a-fA-F]+$/.test(latestHex)) return null;
+    if (!latestHex || !/^0x[0-9a-fA-F]+$/.test(latestHex)) {
+      if (diag) diag.lastErr = 'bad blockNumber';
+      return null;
+    }
     const latest = BigInt(latestHex);
 
-    const scanRange = async (fromBlock: bigint, toBlock: bigint) => {
-      const logs = await queuedRpcPost<Array<LogLike & { blockNumber?: string }>>('eth_getLogs', [
-        {
-          address: AMMORA_GIWA_CLV3_FACTORY,
-          topics: [CLV3_POOL_CREATED_TOPIC0],
-          fromBlock: `0x${fromBlock.toString(16)}`,
-          toBlock: `0x${toBlock.toString(16)}`,
-        },
-      ]);
-      if (Array.isArray(logs) && logs.length > 0) {
-        indexClv3PoolCreatedLogs(logs);
+    const scanRangeWithSubchunk = async (fromBlock: bigint, toBlock: bigint) => {
+      try {
+        const logs = await queuedRpcPost<Array<LogLike & { blockNumber?: string }>>('eth_getLogs', [
+          {
+            address: AMMORA_GIWA_CLV3_FACTORY,
+            topics: [CLV3_POOL_CREATED_TOPIC0],
+            fromBlock: `0x${fromBlock.toString(16)}`,
+            toBlock: `0x${toBlock.toString(16)}`,
+          },
+        ]);
+        if (Array.isArray(logs) && logs.length > 0) {
+          if (diag) diag.factoryLogs += logs.length;
+          indexClv3PoolCreatedLogs(logs);
+        }
+      } catch (err) {
+        // Retry in 10k-block sub-chunks if RPC rejects 50k ranges
+        if (toBlock - fromBlock > 10_000n) {
+          let subTo = toBlock;
+          while (subTo >= fromBlock) {
+            const subFrom = subTo - 10_000n > fromBlock ? subTo - 10_000n : fromBlock;
+            try {
+              const subLogs = await queuedRpcPost<Array<LogLike & { blockNumber?: string }>>('eth_getLogs', [
+                {
+                  address: AMMORA_GIWA_CLV3_FACTORY,
+                  topics: [CLV3_POOL_CREATED_TOPIC0],
+                  fromBlock: `0x${subFrom.toString(16)}`,
+                  toBlock: `0x${subTo.toString(16)}`,
+                },
+              ]);
+              if (Array.isArray(subLogs) && subLogs.length > 0) {
+                if (diag) diag.factoryLogs += subLogs.length;
+                indexClv3PoolCreatedLogs(subLogs);
+              }
+            } catch (subErr) {
+              if (diag) diag.lastErr = shortErr(subErr);
+            }
+            if (subFrom === 0n) break;
+            subTo = subFrom - 1n;
+          }
+        } else if (diag) {
+          diag.lastErr = shortErr(err);
+        }
       }
     };
 
-    // 1. Scan newest blocks above lastScannedBlock in safe 50k chunks
+    // 1. Scan newest blocks above lastScannedBlock in safe 50k chunks (auto 10k fallback)
     if (clv3IndexLastScanned > 0n && clv3IndexLastScanned < latest) {
       let curTo = latest;
       const floor = clv3IndexLastScanned + 1n;
       while (curTo >= floor) {
         const curFrom = curTo - SAFE_LOG_CHUNK_BLOCKS > floor ? curTo - SAFE_LOG_CHUNK_BLOCKS : floor;
-        try {
-          await scanRange(curFrom, curTo);
-        } catch {
-          // continue scanning remaining chunks
-        }
+        await scanRangeWithSubchunk(curFrom, curTo);
         if (curFrom === 0n) break;
         curTo = curFrom - 1n;
       }
@@ -410,26 +448,22 @@ async function resolvePoolViaClv3Factory(
     let curTo = startTo;
     while (curTo > floor) {
       const curFrom = curTo - SAFE_LOG_CHUNK_BLOCKS > floor ? curTo - SAFE_LOG_CHUNK_BLOCKS : floor;
-      try {
-        await scanRange(curFrom, curTo);
-        if (latest > clv3IndexLastScanned) clv3IndexLastScanned = latest;
-        if (clv3IndexOldestScanned === 0n || curFrom < clv3IndexOldestScanned) {
-          clv3IndexOldestScanned = curFrom;
-        }
-        const hit = pickCached();
-        if (hit) {
-          saveClv3PoolIndexToStorage();
-          return hit;
-        }
-      } catch {
-        // continue scanning older chunks if one window fails
+      await scanRangeWithSubchunk(curFrom, curTo);
+      if (latest > clv3IndexLastScanned) clv3IndexLastScanned = latest;
+      if (clv3IndexOldestScanned === 0n || curFrom < clv3IndexOldestScanned) {
+        clv3IndexOldestScanned = curFrom;
+      }
+      const hit = pickCached();
+      if (hit) {
+        saveClv3PoolIndexToStorage();
+        return hit;
       }
       if (curFrom === 0n) break;
       curTo = curFrom - 1n;
     }
     saveClv3PoolIndexToStorage();
-  } catch {
-    // non-fatal, fall through to remaining fallbacks
+  } catch (err) {
+    if (diag) diag.lastErr = shortErr(err);
   }
   return pickCached();
 }
@@ -472,12 +506,14 @@ async function resolveGraduatedPoolAddress(
   quoteToken: `0x${string}`,
   receiptLogs?: ReadonlyArray<LogLike>,
   baseSymbol?: string,
+  diag?: { factoryLogs: number; curveLogs: number; lastErr: string | null },
 ): Promise<{
   pool: `0x${string}`;
   managerKind: PoolManagerKind;
   activeBinId: number | null;
   source: string;
 } | null> {
+  const localDiag = diag ?? { factoryLogs: 0, curveLogs: 0, lastErr: null };
   const exclude = new Set<string>([
     ZERO_ADDRESS,
     curveAddr.toLowerCase(),
@@ -510,7 +546,7 @@ async function resolveGraduatedPoolAddress(
     Promise.allSettled(
       CURVE_POOL_GETTER_SELECTORS.map((sel) => ethCall(curveAddr, sel as `0x${string}`, undefined, true)),
     ),
-    resolvePoolViaClv3Factory(baseToken, quoteToken, exclude),
+    resolvePoolViaClv3Factory(baseToken, quoteToken, exclude, localDiag),
   ]);
 
   for (const res of getterSettled) {
@@ -561,6 +597,7 @@ async function resolveGraduatedPoolAddress(
       const head = await ensureLatest();
       if (head) {
         const curveLogs = await fetchLogsChunked({ address: curveAddr }, head.latest);
+        localDiag.curveLogs = curveLogs.length;
         if (curveLogs.length > 0) logsToScan.push(...curveLogs);
       }
     } catch {
@@ -690,7 +727,7 @@ async function resolveGraduatedPoolAddress(
   }
 
   // 4. Verified fallback map (e.g. if migration block is older than the RPC log scan window)
-  const symKey = (baseSymbol || '').trim().toUpperCase();
+  const symKey = (baseSymbol || '').replace(/^\$+/, '').trim().toUpperCase();
   const known = KNOWN_GRADUATED_POOLS_BY_SYMBOL[symKey];
   if (known) {
     return {
@@ -811,6 +848,9 @@ function LiquidityContent() {
   const [showContractDetails, setShowContractDetails] = useState(false);
   const userSelectedManuallyRef = useRef<boolean>(Boolean(initialCurve));
   const autoSelectedReadyRef = useRef<boolean>(false);
+  const resolveReqIdRef = useRef<number>(0);
+  const curveReqIdRef = useRef<number>(0);
+  const pairReqIdRef = useRef<number>(0);
 
   const [curveInput, setCurveInput] = useState(initialCurve);
   const [snapshot, setSnapshot] = useState<CurveStatusSnapshot | null>(null);
@@ -865,6 +905,7 @@ function LiquidityContent() {
 
   const refreshPairState = useCallback(
     async (snap: CurveStatusSnapshot | null, managerAddr: `0x${string}` = activePositionManager) => {
+      const reqId = ++pairReqIdRef.current;
       if (!address || !snap) {
         setBaseBalanceRaw(null);
         setWethBalanceRaw(null);
@@ -879,6 +920,7 @@ function LiquidityContent() {
           ethCall(snap.baseToken, encodeAllowance(address, managerAddr), undefined, true),
           ethCall(GIWA_WETH_ADDRESS, encodeAllowance(address, managerAddr), undefined, true),
         ]);
+        if (reqId !== pairReqIdRef.current) return;
         setBaseBalanceRaw(decodeUint256(bBalHex));
         setWethBalanceRaw(decodeUint256(wBalHex));
         setBaseAllowanceRaw(decodeUint256(bAllowHex));
@@ -904,20 +946,74 @@ function LiquidityContent() {
     }
   }, [address, poolManagerKind, poolAddress]);
 
-  const loadCurveStatus = useCallback(async (rawAddr: string) => {
+  const loadCurveStatus = useCallback(async (rawAddr: string, preview?: PoolListItem) => {
+    const curveReqId = ++curveReqIdRef.current;
+    resolveReqIdRef.current += 1;
+    pairReqIdRef.current += 1;
+
     setErrorMsg(null);
     setStatusMsg(null);
+    setTxHash(null);
+    setLiqErrorMsg(null);
+    setLiqStatusMsg(null);
+    setLiqTxHash(null);
+    setBaseBalanceRaw(null);
+    setBaseAllowanceRaw(null);
+    setOwnedClv3Positions([]);
+    setLoadingOwnedPositions(false);
+    setPositionId('');
+    setBaseAmountInput('');
+
     const trimmed = rawAddr.trim();
     if (!/^0x[0-9a-fA-F]{40}$/.test(trimmed)) {
       setSnapshot(null);
+      setPoolAddress('');
+      setPoolResolveStatus('idle');
+      setPoolResolveNote(null);
       setErrorMsg('Enter a valid 20-byte 0x curve address.');
       return;
+    }
+
+    // Optimistic <10ms switch using cached discovery data so the previous token never lingers
+    if (preview && /^0x[0-9a-fA-F]{40}$/.test(preview.tokenAddress)) {
+      setSnapshot({
+        status: preview.status,
+        baseToken: preview.tokenAddress,
+        quoteToken: GIWA_WETH_ADDRESS,
+        baseSymbol: preview.symbol || 'TOKEN',
+        baseDecimals: 9,
+        baseReserve: 0n,
+        quoteReserve: preview.quoteReserve,
+        migrationQuoteThreshold: preview.migrationQuoteThreshold,
+        migrationBaseThreshold: 0n,
+      });
+      setManualApproveToken(preview.tokenAddress);
+      const previewKey = (preview.symbol || '').replace(/^\$+/, '').trim().toUpperCase();
+      const knownPreview = preview.status === 3 ? KNOWN_GRADUATED_POOLS_BY_SYMBOL[previewKey] : undefined;
+      if (knownPreview) {
+        setPoolAddress(knownPreview.pool);
+        setPoolManagerKind(knownPreview.managerKind);
+        setPoolResolveStatus('found');
+        setPoolResolveNote('Auto-resolved CL-V3 pool from verified pool registry.');
+      } else {
+        setPoolAddress('');
+        setPoolResolveStatus(preview.status === 3 ? 'loading' : 'idle');
+        setPoolResolveNote(
+          preview.status === 3 ? 'Auto-resolving graduated pool address and type (CL-V3 / ALMM)…' : null,
+        );
+      }
+    } else {
+      setSnapshot(null);
+      setPoolAddress('');
+      setPoolResolveStatus('idle');
+      setPoolResolveNote(null);
     }
 
     setBusy(true);
     try {
       const curveAddr = assertAddress(trimmed, 'Curve address');
       const statusHex = await ethCall(curveAddr, encodeCurveRead('status'), undefined, true);
+      if (curveReqId !== curveReqIdRef.current) return;
       const status = Number(decodeUint256(statusHex));
       if (!(status === 1 || status === 2 || status === 3)) {
         setSnapshot(null);
@@ -926,6 +1022,7 @@ function LiquidityContent() {
       }
 
       const baseTokenHex = await ethCall(curveAddr, encodeCurveRead('baseToken'), undefined, true);
+      if (curveReqId !== curveReqIdRef.current) return;
       const baseToken = decodeAddress(baseTokenHex);
       if (baseToken.toLowerCase() === ZERO_ADDRESS) {
         setSnapshot(null);
@@ -956,6 +1053,7 @@ function LiquidityContent() {
         // keep safe defaults
       }
 
+      if (curveReqId !== curveReqIdRef.current) return;
       const next: CurveStatusSnapshot = {
         status,
         baseToken,
@@ -972,10 +1070,22 @@ function LiquidityContent() {
       setManualApproveToken(baseToken);
       setManualApproveDecimals(String(baseDecimals));
       if (next.status === 3) {
-        setPoolAddress('');
-        setPoolResolveStatus('loading');
-        setPoolResolveNote('Auto-resolving graduated pool address and type (CL-V3 / ALMM)…');
-        void resolveGraduatedPoolAddress(curveAddr, next.baseToken, next.quoteToken, undefined, next.baseSymbol).then((found) => {
+        const reqId = ++resolveReqIdRef.current;
+        const diag = { factoryLogs: 0, curveLogs: 0, lastErr: null as string | null };
+        const fallbackKey = next.baseSymbol.replace(/^\$+/, '').trim().toUpperCase();
+        const immediateKnown = KNOWN_GRADUATED_POOLS_BY_SYMBOL[fallbackKey];
+        if (immediateKnown) {
+          setPoolAddress(immediateKnown.pool);
+          setPoolManagerKind(immediateKnown.managerKind);
+          setPoolResolveStatus('found');
+          setPoolResolveNote('Auto-resolved CL-V3 pool from verified pool registry.');
+        } else {
+          setPoolAddress('');
+          setPoolResolveStatus('loading');
+          setPoolResolveNote('Auto-resolving graduated pool address and type (CL-V3 / ALMM)…');
+        }
+        void resolveGraduatedPoolAddress(curveAddr, next.baseToken, next.quoteToken, undefined, next.baseSymbol, diag).then((found) => {
+          if (reqId !== resolveReqIdRef.current) return; // Ignore stale response
           if (found) {
             setPoolAddress(found.pool);
             setPoolManagerKind(found.managerKind);
@@ -990,14 +1100,16 @@ function LiquidityContent() {
                 `Auto-resolved ${found.managerKind === 'clv3' ? 'CL-V3' : 'ALMM'} pool from ${found.source}.`,
               );
             }
-          } else {
+          } else if (!immediateKnown) {
             setPoolResolveStatus('not_found');
+            const errSuffix = diag.lastErr ? `, err: ${diag.lastErr}` : '';
             setPoolResolveNote(
-              'Could not auto-detect pool address — paste the graduated pool address from the migration tx on GIWA Explorer.',
+              `Could not auto-detect pool address (factory logs: ${diag.factoryLogs}, curve logs: ${diag.curveLogs}${errSuffix}) — paste the graduated pool address from the migration tx on GIWA Explorer.`,
             );
           }
         });
       } else {
+        resolveReqIdRef.current += 1;
         setPoolAddress('');
         setPoolResolveStatus('idle');
         setPoolResolveNote(null);
@@ -1016,11 +1128,12 @@ function LiquidityContent() {
         // ignore storage errors
       }
     } catch (err) {
+      if (curveReqId !== curveReqIdRef.current) return;
       const rawMsg = err instanceof Error ? err.message : '';
       setSnapshot(null);
       setErrorMsg(isRateLimitError(rawMsg) ? RPC_BUSY_MSG : NOT_A_CURVE_MSG);
     } finally {
-      setBusy(false);
+      if (curveReqId === curveReqIdRef.current) setBusy(false);
     }
   }, []);
 
@@ -1937,7 +2050,10 @@ function LiquidityContent() {
                     if (val) {
                       userSelectedManuallyRef.current = true;
                       setCurveInput(val);
-                      void loadCurveStatus(val);
+                      const picked = visiblePools.find(
+                        (c) => c.curveAddress.toLowerCase() === val.toLowerCase(),
+                      );
+                      void loadCurveStatus(val, picked);
                     }
                   }}
                   className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 text-xs sm:text-sm text-graphite-900 focus:border-accent-600 focus:outline-none"
