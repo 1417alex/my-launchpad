@@ -76,6 +76,25 @@ const AMMORA_V4_GRADUATION_ADAPTER = '0xf1a0f23036aae88eececd1d9205dd78c388fe263
 const KNOWN_GRADUATED_POOLS_BY_SYMBOL: Record<string, { pool: `0x${string}`; managerKind: PoolManagerKind }> = {
   LBT: { pool: '0x7D074C876ed79AC66d071Cb31D6485858219Ef32', managerKind: 'clv3' },
 };
+// Verified Keccak-256 selectors for universal CL-V3 factory() pool lookup
+const FACTORY_SELECTOR = '0xc45a0155' as `0x${string}`; // factory()
+const FACTORY_PAIR_GETTER_SELECTORS = [
+  '0x531aa03e', // getPool(address,address)
+  '0xd9a641e1', // poolByPair(address,address)
+  '0x901754d7', // pools(address,address)
+  '0x1030914e', // getPoolByTokens(address,address)
+  '0xe6a43905', // getPair(address,address)
+] as const;
+const FACTORY_GET_POOLS_ARRAY_SELECTOR = '0x5b1dc86f'; // getPools(address,address)
+const FACTORY_FEE_GETTER_SELECTORS = [
+  '0x1698ee82', // getPool(address,address,uint24)
+  '0xb1779714', // getPool(address,address,uint16)
+  '0xacf6cc1a', // getPool(address,address,uint256)
+] as const;
+const COMMON_CLV3_FEES = [100, 500, 3000, 10000] as const;
+const SAFE_LOG_CHUNK_BLOCKS = 50_000n;
+const MAX_LOG_LOOKBACK_BLOCKS = 250_000n;
+let cachedClv3FactoryAddress: `0x${string}` | null = null;
 const MAX_UINT256 = (1n << 256n) - 1n;
 const UNLIMITED_ALLOWANCE_THRESHOLD = 1n << 255n;
 
@@ -239,6 +258,146 @@ function findClv3PoolInPositionCreatedLogs(
   return null;
 }
 
+function padUint256Word(n: number | bigint): string {
+  return BigInt(n).toString(16).padStart(64, '0');
+}
+
+function padAddrWord(addr: string): string {
+  return addr.toLowerCase().replace(/^0x/, '').padStart(64, '0');
+}
+
+function decodeFirstAddressFromDynamicArray(hex: string | undefined | null): `0x${string}` | null {
+  if (!hex || !hex.startsWith('0x')) return null;
+  const body = hex.slice(2);
+  if (body.length < 192) return null; // offset (64) + length (64) + element[0] (64)
+  try {
+    const offsetBytes = Number(BigInt(`0x${body.slice(0, 64)}`));
+    const lenPos = offsetBytes * 2;
+    if (lenPos + 128 > body.length) return null;
+    const len = Number(BigInt(`0x${body.slice(lenPos, lenPos + 64)}`));
+    if (len <= 0) return null;
+    const firstWord = body.slice(lenPos + 64, lenPos + 128);
+    if (!/^0{24}[0-9a-fA-F]{40}$/i.test(firstWord)) return null;
+    return `0x${firstWord.slice(24).toLowerCase()}` as `0x${string}`;
+  } catch {
+    return null;
+  }
+}
+
+async function resolvePoolViaClv3Factory(
+  baseToken: `0x${string}`,
+  quoteToken: `0x${string}`,
+  exclude: ReadonlySet<string>,
+): Promise<`0x${string}` | null> {
+  try {
+    let factoryAddr = cachedClv3FactoryAddress;
+    if (!factoryAddr) {
+      const fHex = await ethCall(AMMORA_GIWA_CLV3_POSITION_MANAGER, FACTORY_SELECTOR, undefined, true);
+      if (!fHex || fHex === '0x' || fHex.length < 66) return null;
+      const decoded = decodeAddress(fHex).toLowerCase() as `0x${string}`;
+      if (!/^0x[0-9a-f]{40}$/.test(decoded) || decoded === ZERO_ADDRESS) return null;
+      cachedClv3FactoryAddress = decoded;
+      factoryAddr = decoded;
+    }
+
+    const pairs: Array<[`0x${string}`, `0x${string}`]> = [
+      [baseToken, quoteToken],
+      [quoteToken, baseToken],
+    ];
+
+    const isValidPool = (addr: `0x${string}` | null): addr is `0x${string}` =>
+      Boolean(addr && /^0x[0-9a-f]{40}$/.test(addr) && !exclude.has(addr.toLowerCase()));
+
+    // Fast wave 1: 2-arg pair getters + getPools(address,address) dynamic array getter
+    const pairCalls: Array<Promise<{ kind: 'single' | 'array'; hex: string }>> = [];
+    for (const [a, b] of pairs) {
+      const ab = `${padAddrWord(a)}${padAddrWord(b)}`;
+      for (const s of FACTORY_PAIR_GETTER_SELECTORS) {
+        pairCalls.push(
+          ethCall(factoryAddr, `${s}${ab}` as `0x${string}`, undefined, true).then((hex) => ({
+            kind: 'single' as const,
+            hex,
+          })),
+        );
+      }
+      pairCalls.push(
+        ethCall(factoryAddr, `${FACTORY_GET_POOLS_ARRAY_SELECTOR}${ab}` as `0x${string}`, undefined, true).then(
+          (hex) => ({ kind: 'array' as const, hex }),
+        ),
+      );
+    }
+
+    const pairSettled = await Promise.allSettled(pairCalls);
+    for (const res of pairSettled) {
+      if (res.status !== 'fulfilled') continue;
+      const { kind, hex } = res.value;
+      if (!hex || hex === '0x') continue;
+      const candidate =
+        kind === 'array'
+          ? decodeFirstAddressFromDynamicArray(hex)
+          : hex.length >= 66
+            ? (decodeAddress(hex).toLowerCase() as `0x${string}`)
+            : null;
+      if (isValidPool(candidate)) return candidate;
+    }
+
+    // Fast wave 2: 3-arg fee-tier getters with standard Uniswap V3/CL-V3 fees (100, 500, 3000, 10000)
+    const feeCalls: Array<Promise<string>> = [];
+    for (const s of FACTORY_FEE_GETTER_SELECTORS) {
+      for (const [a, b] of pairs) {
+        const ab = `${padAddrWord(a)}${padAddrWord(b)}`;
+        for (const fee of COMMON_CLV3_FEES) {
+          feeCalls.push(ethCall(factoryAddr, `${s}${ab}${padUint256Word(fee)}` as `0x${string}`, undefined, true));
+        }
+      }
+    }
+
+    const feeSettled = await Promise.allSettled(feeCalls);
+    for (const res of feeSettled) {
+      if (res.status !== 'fulfilled') continue;
+      const hex = res.value;
+      if (!hex || hex === '0x' || hex.length < 66) continue;
+      const candidate = decodeAddress(hex).toLowerCase() as `0x${string}`;
+      if (isValidPool(candidate)) return candidate;
+    }
+  } catch {
+    // non-fatal, fall through to chunked log scanning
+  }
+  return null;
+}
+
+async function fetchLogsChunked(
+  filter: { address: `0x${string}`; topics?: ReadonlyArray<string | null> },
+  latest: bigint,
+  maxLookback: bigint = MAX_LOG_LOOKBACK_BLOCKS,
+  chunkSize: bigint = SAFE_LOG_CHUNK_BLOCKS,
+): Promise<LogLike[]> {
+  const collected: LogLike[] = [];
+  const floor = latest > maxLookback ? latest - maxLookback : 0n;
+  let toBlock = latest;
+  while (toBlock > floor) {
+    const fromBlock = toBlock - chunkSize > floor ? toBlock - chunkSize : floor;
+    try {
+      const batch = await queuedRpcPost<LogLike[]>('eth_getLogs', [
+        {
+          ...filter,
+          fromBlock: `0x${fromBlock.toString(16)}`,
+          toBlock: `0x${toBlock.toString(16)}`,
+        },
+      ]);
+      if (Array.isArray(batch) && batch.length > 0) {
+        collected.push(...batch);
+        break; // Stop at the newest chunk that returned matches
+      }
+    } catch {
+      // Keep scanning older chunks if one window errors or exceeds RPC cap
+    }
+    if (fromBlock === 0n) break;
+    toBlock = fromBlock - 1n;
+  }
+  return collected;
+}
+
 async function resolveGraduatedPoolAddress(
   curveAddr: `0x${string}`,
   baseToken: `0x${string}`,
@@ -277,10 +436,14 @@ async function resolveGraduatedPoolAddress(
     }
   }
 
-  // 1. Direct view getters on the curve contract (fastest, most authoritative)
-  const getterSettled = await Promise.allSettled(
-    CURVE_POOL_GETTER_SELECTORS.map((sel) => ethCall(curveAddr, sel as `0x${string}`, undefined, true)),
-  );
+  // 1. Run curve view getters + CL-V3 PositionManager factory() lookup in parallel (~100ms, zero log limits!)
+  const [getterSettled, factoryPool] = await Promise.all([
+    Promise.allSettled(
+      CURVE_POOL_GETTER_SELECTORS.map((sel) => ethCall(curveAddr, sel as `0x${string}`, undefined, true)),
+    ),
+    resolvePoolViaClv3Factory(baseToken, quoteToken, exclude),
+  ]);
+
   for (const res of getterSettled) {
     if (res.status !== 'fulfilled') continue;
     const hex = res.value;
@@ -296,7 +459,28 @@ async function resolveGraduatedPoolAddress(
     return { pool: addr, managerKind, activeBinId, source: 'curve contract' };
   }
 
-  // 2. Fallback: inspect migration receipt logs or scan recent curve logs (up to 250k blocks)
+  if (factoryPool) {
+    try {
+      const code = await queuedRpcPost<string>('eth_getCode', [factoryPool, 'latest']);
+      if (code && code !== '0x' && code.length > 10) {
+        return {
+          pool: factoryPool,
+          managerKind: 'clv3',
+          activeBinId: null,
+          source: 'CL-V3 factory()',
+        };
+      }
+    } catch {
+      return {
+        pool: factoryPool,
+        managerKind: 'clv3',
+        activeBinId: null,
+        source: 'CL-V3 factory()',
+      };
+    }
+  }
+
+  // 2. Fallback: inspect migration receipt logs or chunked curve logs (safe 50k-block chunks up to 250k back)
   const logsToScan: LogLike[] = [];
   let cachedLatest: bigint | null = null;
   let cachedLatestHex: string | null = null;
@@ -316,71 +500,45 @@ async function resolveGraduatedPoolAddress(
     try {
       const head = await ensureLatest();
       if (head) {
-        for (const span of [100_000n, 250_000n]) {
-          const from = head.latest > span ? head.latest - span : 0n;
-          const logs = await queuedRpcPost<LogLike[]>('eth_getLogs', [
-            {
-              address: curveAddr,
-              fromBlock: `0x${from.toString(16)}`,
-              toBlock: head.latestHex,
-            },
-          ]);
-          if (Array.isArray(logs) && logs.length > 0) {
-            logsToScan.push(...logs);
-            break;
-          }
-        }
+        const curveLogs = await fetchLogsChunked({ address: curveAddr }, head.latest);
+        if (curveLogs.length > 0) logsToScan.push(...curveLogs);
       }
     } catch {
       // ignore log probe failure
     }
   }
 
-  // 3. Follow baseToken Transfer logs: curve -> (optional AmmoraV4GraduationAdapter hop) -> pool
+  // 3. Follow baseToken Transfer logs in safe 50k-block chunks: curve -> (optional AmmoraV4GraduationAdapter hop) -> pool
   const hopCandidates: `0x${string}`[] = [];
   if (logsToScan.length === 0 || !findClv3PoolInPositionCreatedLogs(logsToScan, exclude)) {
     try {
       const head = await ensureLatest();
       if (head) {
-        const from = head.latest > 250_000n ? head.latest - 250_000n : 0n;
-        const fromHex = `0x${from.toString(16)}`;
-        const [fromCurveLogs, fromAdapterLogs] = await Promise.all([
-          queuedRpcPost<LogLike[]>('eth_getLogs', [
-            {
-              address: baseToken,
-              topics: [ERC721_TRANSFER_TOPIC, padTopicAddress(curveAddr)],
-              fromBlock: fromHex,
-              toBlock: head.latestHex,
-            },
-          ]).catch(() => [] as LogLike[]),
-          queuedRpcPost<LogLike[]>('eth_getLogs', [
+        const [fromAdapterLogs, fromCurveLogs] = await Promise.all([
+          fetchLogsChunked(
             {
               address: baseToken,
               topics: [ERC721_TRANSFER_TOPIC, padTopicAddress(AMMORA_V4_GRADUATION_ADAPTER)],
-              fromBlock: fromHex,
-              toBlock: head.latestHex,
             },
-          ]).catch(() => [] as LogLike[]),
+            head.latest,
+          ),
+          fetchLogsChunked(
+            {
+              address: baseToken,
+              topics: [ERC721_TRANSFER_TOPIC, padTopicAddress(curveAddr)],
+            },
+            head.latest,
+          ),
         ]);
-        // Prefer transfers out of AmmoraV4GraduationAdapter (exact CL-V3 graduation hop -> pool)
-        if (Array.isArray(fromAdapterLogs)) {
-          for (const log of fromAdapterLogs) {
-            const toAddr = decodeTopicAddress(log.topics?.[2]);
-            if (toAddr && !exclude.has(toAddr.toLowerCase())) {
-              hopCandidates.push(toAddr);
-            }
-          }
-          logsToScan.push(...fromAdapterLogs);
+        for (const log of fromAdapterLogs) {
+          const toAddr = decodeTopicAddress(log.topics?.[2]);
+          if (toAddr && !exclude.has(toAddr.toLowerCase())) hopCandidates.push(toAddr);
         }
-        if (Array.isArray(fromCurveLogs)) {
-          for (const log of fromCurveLogs) {
-            const toAddr = decodeTopicAddress(log.topics?.[2]);
-            if (toAddr && !exclude.has(toAddr.toLowerCase())) {
-              hopCandidates.push(toAddr);
-            }
-          }
-          logsToScan.push(...fromCurveLogs);
+        for (const log of fromCurveLogs) {
+          const toAddr = decodeTopicAddress(log.topics?.[2]);
+          if (toAddr && !exclude.has(toAddr.toLowerCase())) hopCandidates.push(toAddr);
         }
+        logsToScan.push(...fromAdapterLogs, ...fromCurveLogs);
       }
     } catch {
       // ignore transfer probe failure
@@ -425,7 +583,6 @@ async function resolveGraduatedPoolAddress(
     }
 
     if (verifiedContracts.length > 0) {
-      // Check ALMM active bin on the first few verified contracts
       for (const cand of verifiedContracts) {
         const activeBinId = await resolvePoolActiveBinId(cand);
         if (activeBinId !== null && !clv3InLogs) {
@@ -438,33 +595,28 @@ async function resolveGraduatedPoolAddress(
         }
       }
 
-      // Check CL-V3 PositionCreated(tokenId, pool, owner) with exact topic0 for top candidate
       try {
         const head = await ensureLatest();
-        if (head) {
-          const from = head.latest > 250_000n ? head.latest - 250_000n : 0n;
-          const topCand = verifiedContracts[0];
-          if (topCand) {
-            const pcLogs = await queuedRpcPost<LogLike[]>('eth_getLogs', [
-              {
-                address: AMMORA_GIWA_CLV3_POSITION_MANAGER,
-                topics: [CLV3_POSITION_CREATED_TOPIC, null, padTopicAddress(topCand)],
-                fromBlock: `0x${from.toString(16)}`,
-                toBlock: head.latestHex,
-              },
-            ]);
-            if (Array.isArray(pcLogs) && pcLogs.length > 0) {
-              return {
-                pool: topCand,
-                managerKind: 'clv3',
-                activeBinId: null,
-                source: 'CL-V3 PositionCreated event',
-              };
-            }
+        const topCand = verifiedContracts[0];
+        if (head && topCand) {
+          const pcLogs = await fetchLogsChunked(
+            {
+              address: AMMORA_GIWA_CLV3_POSITION_MANAGER,
+              topics: [CLV3_POSITION_CREATED_TOPIC, null, padTopicAddress(topCand)],
+            },
+            head.latest,
+          );
+          if (pcLogs.length > 0) {
+            return {
+              pool: topCand,
+              managerKind: 'clv3',
+              activeBinId: null,
+              source: 'CL-V3 PositionCreated event',
+            };
           }
         }
       } catch {
-        // non-fatal, still return verified pool contract below
+        // non-fatal
       }
 
       const managerKind: PoolManagerKind = almmInLogs && !clv3InLogs ? 'almm' : 'clv3';
