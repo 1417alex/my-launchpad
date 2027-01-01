@@ -120,17 +120,31 @@ export function launchToSupabaseRow(item: DiscoveredLaunch): SupabaseLaunchRow {
     block_number: item.blockNumber,
     creator: item.creator ? item.creator.toLowerCase() : null,
     config_id: item.configId !== undefined ? item.configId : null,
-    metadata_uri: item.metadataURI ?? null,
-    image_url: item.imageUrl ?? null,
+    metadata_uri:
+      item.metadataURI &&
+      item.metadataURI.length <= 512 &&
+      !item.metadataURI.toLowerCase().includes('base64,')
+        ? item.metadataURI
+        : null,
+    image_url:
+      item.imageUrl &&
+      !(item.imageUrl.length > 120_000 && item.imageUrl.toLowerCase().startsWith('data:'))
+        ? item.imageUrl
+        : null,
     updated_at: new Date().toISOString(),
   };
 }
 
 let loggedMissingSupabase = false;
 let lastSupabaseError: string | null = null;
+let lastSupabaseWriteError: string | null = null;
 
 export function getLastSupabaseError(): string | null {
   return lastSupabaseError;
+}
+
+export function getLastSupabaseWriteError(): string | null {
+  return lastSupabaseWriteError;
 }
 
 export async function readLaunchesFromSupabaseServer(
@@ -236,7 +250,7 @@ export async function upsertLaunchesToSupabase(
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const rows = batch.map(launchToSupabaseRow);
-      await fetch(`${cfg.url}/rest/v1/launches?on_conflict=curve_address`, {
+      const res = await fetch(`${cfg.url}/rest/v1/launches?on_conflict=curve_address`, {
         method: 'POST',
         headers: buildSupabaseHeaders(cfg.key, {
           'content-type': 'application/json',
@@ -246,8 +260,34 @@ export async function upsertLaunchesToSupabase(
         signal: controller.signal,
         cache: 'no-store',
       });
-    } catch {
-      // Non-fatal: keep serving live RPC/in-memory results if DB write fails transiently
+      if (!res.ok) {
+        const bodySnippet = await res
+          .text()
+          .then((t) =>
+            t
+              .replace(cfg.key, '[REDACTED]')
+              .replace(/[\r\n]+/g, ' ')
+              .trim()
+              .slice(0, 120),
+          )
+          .catch(() => '');
+        lastSupabaseWriteError = `http-${res.status}`;
+        console.error(
+          `[supabase-launches] upsert batch failed with HTTP ${res.status}${bodySnippet ? `: ${bodySnippet}` : ''}`,
+        );
+      } else {
+        lastSupabaseWriteError = null;
+      }
+    } catch (err) {
+      const errName = err instanceof Error ? err.name : 'Error';
+      const rawMsg = err instanceof Error ? err.message : String(err || 'unknown');
+      const safeMsg = rawMsg
+        .replace(cfg.key, '[REDACTED]')
+        .replace(/[\r\n]+/g, ' ')
+        .trim()
+        .slice(0, 120);
+      lastSupabaseWriteError = errName === 'AbortError' ? 'abort-timeout' : `fetch-${errName}: ${safeMsg}`;
+      console.error(`[supabase-launches] upsert exception (${errName}): ${safeMsg}`);
     } finally {
       clearTimeout(timer);
     }

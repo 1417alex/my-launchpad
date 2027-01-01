@@ -13,6 +13,7 @@ import type { DiscoveredLaunch } from '@/lib/discover-giwa-launches';
 import { decodeAbiStringFromData, resolveImageUrlFromMetadataUri } from '@/lib/token-metadata';
 import {
   getLastSupabaseError,
+  getLastSupabaseWriteError,
   getSupabaseConfig,
   readLaunchesFromSupabaseServer,
   upsertLaunchesToSupabase,
@@ -770,11 +771,13 @@ export async function GET(request: Request) {
       );
     }
     const supaErr = getLastSupabaseError();
+    const supaWriteErr = getLastSupabaseWriteError();
     return NextResponse.json(
       {
         ...sanitizePayload(data),
         source: 'scan',
         ...(supaErr ? { supabaseError: supaErr } : {}),
+        ...(supaWriteErr ? { supabaseWriteError: supaWriteErr } : {}),
         durationMs: Date.now() - reqStart,
       },
       {
