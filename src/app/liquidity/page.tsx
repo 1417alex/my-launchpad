@@ -938,6 +938,20 @@ function LiquidityContent() {
     [address, activePositionManager],
   );
 
+  const refreshOwnedPositions = useCallback(async () => {
+    if (!address || poolManagerKind !== 'clv3') {
+      setOwnedClv3Positions([]);
+      return;
+    }
+    setLoadingOwnedPositions(true);
+    try {
+      const list = await discoverOwnedClv3Positions(address, poolAddress);
+      setOwnedClv3Positions(list);
+    } finally {
+      setLoadingOwnedPositions(false);
+    }
+  }, [address, poolManagerKind, poolAddress]);
+
   // Immediately refresh wallet + pair balances (preferring wallet RPC) and re-poll ~2s later to beat RPC lag
   const triggerPostTxRefresh = useCallback(
     (snap: CurveStatusSnapshot | null, managerAddr: `0x${string}` = activePositionManager) => {
@@ -964,20 +978,6 @@ function LiquidityContent() {
       }
     };
   }, []);
-
-  const refreshOwnedPositions = useCallback(async () => {
-    if (!address || poolManagerKind !== 'clv3') {
-      setOwnedClv3Positions([]);
-      return;
-    }
-    setLoadingOwnedPositions(true);
-    try {
-      const list = await discoverOwnedClv3Positions(address, poolAddress);
-      setOwnedClv3Positions(list);
-    } finally {
-      setLoadingOwnedPositions(false);
-    }
-  }, [address, poolManagerKind, poolAddress]);
 
   const loadCurveStatus = useCallback(async (rawAddr: string, preview?: PoolListItem) => {
     const curveReqId = ++curveReqIdRef.current;
