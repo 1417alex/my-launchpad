@@ -239,6 +239,37 @@ function isRevertLike(msg: string): boolean {
   return /revert|call exception|invalid opcode|execution reverted|missing revert data/i.test(msg);
 }
 
+const ZERO_ADDRESS_LOWER = '0x0000000000000000000000000000000000000000';
+
+function isRevertError(err: unknown): boolean {
+  if (!err) return false;
+  if (typeof err === 'string') {
+    return /revert|nonexistent|invalid token|not found|does not exist|call_exception|call exception|invalid opcode|missing revert data/i.test(err);
+  }
+  if (typeof err === 'object') {
+    const obj = err as {
+      code?: unknown;
+      data?: unknown;
+      message?: unknown;
+      shortMessage?: unknown;
+      reason?: unknown;
+      error?: { code?: unknown; data?: unknown; message?: unknown };
+      info?: { error?: { code?: unknown; data?: unknown; message?: unknown } };
+    };
+    const code = obj.code ?? obj.error?.code ?? obj.info?.error?.code;
+    if (code === 3 || code === '3' || code === 'CALL_EXCEPTION') return true;
+    const data = obj.data ?? obj.error?.data ?? obj.info?.error?.data;
+    if (typeof data === 'string' && data.startsWith('0x') && data.length > 2) return true;
+    const combined = [obj.message, obj.shortMessage, obj.reason, obj.error?.message, obj.info?.error?.message]
+      .filter((v): v is string => typeof v === 'string')
+      .join(' ');
+    if (/revert|nonexistent|invalid token|not found|does not exist|call_exception|call exception|invalid opcode|missing revert data/i.test(combined)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 interface LogLike {
   address?: string;
   topics?: ReadonlyArray<string>;
@@ -1054,19 +1085,25 @@ async function discoverOwnedClv3Positions(
           POSITION_SCAN_PER_REQ_TIMEOUT_MS,
           'ownerOf',
         );
-        if (ownerHex && ownerHex !== '0x' && ownerHex.length >= 66) {
-          const owner = decodeAddress(ownerHex).toLowerCase();
-          if (owner !== userLower) return null;
-          ownerVerified = true;
+        if (!ownerHex || ownerHex === '0x' || ownerHex.length < 66) {
+          // Empty return means burnt/nonexistent ERC-721 token
+          return null;
         }
+        const owner = decodeAddress(ownerHex).toLowerCase();
+        if (owner === ZERO_ADDRESS_LOWER || owner !== userLower) return null;
+        ownerVerified = true;
       } catch (err) {
+        if (isRevertError(err)) {
+          // Real contract revert on ownerOf => NFT is burnt/nonexistent; evict immediately
+          return null;
+        }
         setErr(err);
-        // If ownerOf transiently errored for a seeded/cached id, don't silently drop it
+        // Only keep cached/seeded id on genuine network/timeout/429 errors
         ownerVerified = knownPoolMatches.has(tokenId.toString());
       }
       if (!ownerVerified) return null;
 
-      let liquidity = 1n; // Default optimistic if totalPositionLiquidity view fails transiently
+      let liquidity = 1n; // Only kept on genuine network/timeout/429 error (never on revert)
       let matchesPool = knownPoolMatches.has(tokenId.toString());
       let resolvedPool: string | undefined = matchesPool ? poolClean : undefined;
 
@@ -1084,16 +1121,28 @@ async function discoverOwnedClv3Positions(
             )
           : Promise.resolve('0x'),
       ]);
-      if (liqRes.status === 'fulfilled' && liqRes.value && liqRes.value !== '0x' && liqRes.value.length >= 66) {
-        try {
-          liquidity = decodeUint256(liqRes.value);
-        } catch {
-          liquidity = 1n;
+      if (liqRes.status === 'fulfilled') {
+        if (!liqRes.value || liqRes.value === '0x' || liqRes.value.length < 66) {
+          liquidity = 0n;
+        } else {
+          try {
+            liquidity = decodeUint256(liqRes.value);
+          } catch {
+            liquidity = 0n;
+          }
         }
+      } else if (isRevertError(liqRes.reason)) {
+        // Real contract revert on totalPositionLiquidity => position is closed/burnt
+        liquidity = 0n;
       }
       if (!matchesPool && poolValid && posRes.status === 'fulfilled' && posRes.value && posRes.value !== '0x') {
         matchesPool = hexContainsAddress(posRes.value, poolClean);
         if (matchesPool) resolvedPool = poolClean;
+      }
+
+      if (liquidity <= 0n) {
+        // Closed/burnt position — do not display as Active or cache in localStorage
+        return null;
       }
 
       return { pos: { tokenId, liquidity, matchesPool }, pool: resolvedPool };
@@ -1296,7 +1345,6 @@ function LiquidityContent() {
       }
       const best =
         list.find((p) => p.matchesPool && p.liquidity > 0n) ??
-        list.find((p) => p.matchesPool) ??
         list.find((p) => p.liquidity > 0n);
       setPositionId((prev) => {
         const trimmed = prev.trim();
@@ -2167,6 +2215,52 @@ function LiquidityContent() {
       try {
         await simulateEthCall(address, managerAddr, data);
       } catch (simErr) {
+        if (poolManagerKind === 'clv3') {
+          let isDeadOrClosed = false;
+          try {
+            const ownerHex = await withTimeout(
+              ethCall(AMMORA_GIWA_CLV3_POSITION_MANAGER, encodeErc721OwnerOf(id), undefined, true),
+              POSITION_SCAN_PER_REQ_TIMEOUT_MS,
+              'ownerOf',
+            );
+            if (!ownerHex || ownerHex === '0x' || ownerHex.length < 66) {
+              isDeadOrClosed = true;
+            } else {
+              const owner = decodeAddress(ownerHex).toLowerCase();
+              if (owner === ZERO_ADDRESS_LOWER || owner !== address.toLowerCase()) {
+                isDeadOrClosed = true;
+              }
+            }
+          } catch (ownerErr) {
+            if (isRevertError(ownerErr)) isDeadOrClosed = true;
+          }
+          if (!isDeadOrClosed) {
+            try {
+              const liqHex = await withTimeout(
+                ethCall(AMMORA_GIWA_CLV3_POSITION_MANAGER, encodeClv3TotalPositionLiquidity(id), undefined, true),
+                POSITION_SCAN_PER_REQ_TIMEOUT_MS,
+                'totalPositionLiquidity',
+              );
+              if (!liqHex || liqHex === '0x' || liqHex.length < 66 || decodeUint256(liqHex) <= 0n) {
+                isDeadOrClosed = true;
+              }
+            } catch (liqErr) {
+              if (isRevertError(liqErr)) isDeadOrClosed = true;
+            }
+          }
+          if (isDeadOrClosed) {
+            const closedStr = id.toString();
+            recentlyClosedPositionIdsRef.current.set(closedStr, Date.now() + 15_000);
+            removeCachedPositionRef(address, closedStr);
+            const remaining = ownedClv3Positions.filter((p) => p.tokenId.toString() !== closedStr);
+            setOwnedClv3Positions((prev) => prev.filter((p) => p.tokenId.toString() !== closedStr));
+            const nextBest =
+              remaining.find((p) => p.matchesPool && p.liquidity > 0n) ??
+              remaining.find((p) => p.liquidity > 0n);
+            setPositionId(nextBest ? nextBest.tokenId.toString() : '');
+            throw new Error(`Position #${closedStr} is already closed — removed from list.`);
+          }
+        }
         const reason = decodeRevertReason(simErr);
         throw new Error(
           reason
