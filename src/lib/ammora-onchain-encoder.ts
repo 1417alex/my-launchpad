@@ -12,6 +12,7 @@ export const GIWA_WETH_ADDRESS = '0x4200000000000000000000000000000000000006' as
 export const FEE_VAULT_ADDRESS = '0x414Be4a093fDFd7292dCa95C4D6fdD3905Ee6800' as `0x${string}`;
 export const AMMORA_GIWA_YIELD_VAULT_FACTORY = '0x9f37ab9afba33ca28ea28327f0946343ee301c7f' as `0x${string}`;
 export const AMMORA_GIWA_ALMM_POSITION_MANAGER = '0xcde333bfa48ba90e6a6db75775488ac34d03e2c8' as `0x${string}`;
+export const AMMORA_GIWA_CLV3_POSITION_MANAGER = '0x089163706d9956d7baeCeDF4eAb4aD6CcE7Ca2D6' as `0x${string}`;
 
 export const LAST_CURVE_ADDRESS_STORAGE_KEY = 'my_launchpad_last_curve_address';
 export const LAST_TOKEN_ADDRESS_STORAGE_KEY = 'my_launchpad_last_token_address';
@@ -67,6 +68,15 @@ export const SELECTORS = {
   almmCreatePosition: '0x35286dd4',
   almmAddLiquidityToPosition: '0x8a5b1eaa',
   almmRemoveLiquidity: '0x5e1cf87b',
+  // Ammora Concentrated V3 PositionManager (ARLConcentratedPositionManagerV3)
+  clv3CreatePositionAndAddLiquidity: '0x191d976d',
+  clv3AddLiquidityToPosition: '0x23247f74',
+  clv3RemoveLiquidity: '0xf7f4925d',
+  clv3RemoveAllLiquidityAndClosePosition: '0xc449d2a7',
+  clv3ClaimPositionFees: '0xca76e7d1',
+  clv3TotalPositionLiquidity: '0xd7d1a020',
+  erc721OwnerOf: '0x6352211e',
+  clv3GetPosition: '0xeb02c301',
 } as const;
 
 /** Verified Keccak-256 4-byte selectors for probing a graduated curve's ALMM pool address. */
@@ -461,6 +471,108 @@ export function encodeAlmmRemoveLiquidity(params: {
   ) as `0x${string}`;
 }
 
+// --- Ammora CL-V3 PositionManager (ARLConcentratedPositionManagerV3) Encoders ---
+
+export function encodeClv3CreatePositionAndAddLiquidity(params: {
+  pool: string;
+  baseAmount: bigint;
+  quoteAmount: bigint;
+  minimumLiquidity: bigint;
+  recipient: string;
+  deadline: bigint;
+}): `0x${string}` {
+  const { pool, baseAmount, quoteAmount, minimumLiquidity, recipient, deadline } = params;
+  return (
+    `${SELECTORS.clv3CreatePositionAndAddLiquidity}` +
+    `${padAddress(pool)}` +
+    `${padUint256(baseAmount)}` +
+    `${padUint256(quoteAmount)}` +
+    `${padUint256(minimumLiquidity)}` +
+    `${padAddress(recipient)}` +
+    `${padUint256(deadline)}`
+  ) as `0x${string}`;
+}
+
+export function encodeClv3AddLiquidityToPosition(params: {
+  tokenId: bigint;
+  baseAmount: bigint;
+  quoteAmount: bigint;
+  minimumLiquidity: bigint;
+  deadline: bigint;
+}): `0x${string}` {
+  const { tokenId, baseAmount, quoteAmount, minimumLiquidity, deadline } = params;
+  return (
+    `${SELECTORS.clv3AddLiquidityToPosition}` +
+    `${padUint256(tokenId)}` +
+    `${padUint256(baseAmount)}` +
+    `${padUint256(quoteAmount)}` +
+    `${padUint256(minimumLiquidity)}` +
+    `${padUint256(deadline)}`
+  ) as `0x${string}`;
+}
+
+export function encodeClv3RemoveLiquidity(params: {
+  tokenId: bigint;
+  liquidity: bigint;
+  minimumBaseAmount: bigint;
+  minimumQuoteAmount: bigint;
+  recipient: string;
+  deadline: bigint;
+}): `0x${string}` {
+  const { tokenId, liquidity, minimumBaseAmount, minimumQuoteAmount, recipient, deadline } = params;
+  return (
+    `${SELECTORS.clv3RemoveLiquidity}` +
+    `${padUint256(tokenId)}` +
+    `${padUint256(liquidity)}` +
+    `${padUint256(minimumBaseAmount)}` +
+    `${padUint256(minimumQuoteAmount)}` +
+    `${padAddress(recipient)}` +
+    `${padUint256(deadline)}`
+  ) as `0x${string}`;
+}
+
+export function encodeClv3RemoveAllLiquidityAndClosePosition(params: {
+  tokenId: bigint;
+  minimumBaseAmount: bigint;
+  minimumQuoteAmount: bigint;
+  recipient: string;
+  deadline: bigint;
+}): `0x${string}` {
+  const { tokenId, minimumBaseAmount, minimumQuoteAmount, recipient, deadline } = params;
+  return (
+    `${SELECTORS.clv3RemoveAllLiquidityAndClosePosition}` +
+    `${padUint256(tokenId)}` +
+    `${padUint256(minimumBaseAmount)}` +
+    `${padUint256(minimumQuoteAmount)}` +
+    `${padAddress(recipient)}` +
+    `${padUint256(deadline)}`
+  ) as `0x${string}`;
+}
+
+export function encodeClv3ClaimPositionFees(params: {
+  tokenId: bigint;
+  recipient: string;
+}): `0x${string}` {
+  const { tokenId, recipient } = params;
+  return (
+    `${SELECTORS.clv3ClaimPositionFees}` +
+    `${padUint256(tokenId)}` +
+    `${padAddress(recipient)}`
+  ) as `0x${string}`;
+}
+
+export function encodeClv3TotalPositionLiquidity(tokenId: bigint): `0x${string}` {
+  return `${SELECTORS.clv3TotalPositionLiquidity}${padUint256(tokenId)}` as `0x${string}`;
+}
+
+export function encodeErc721OwnerOf(tokenId: bigint): `0x${string}` {
+  return `${SELECTORS.erc721OwnerOf}${padUint256(tokenId)}` as `0x${string}`;
+}
+
+export function encodeClv3GetPosition(tokenId: bigint): `0x${string}` {
+  return `${SELECTORS.clv3GetPosition}${padUint256(tokenId)}` as `0x${string}`;
+}
+
 // --- ABI Decoders & Unit Helpers ---
 
 export interface QuoteExactInputResult {
@@ -764,9 +876,18 @@ export function decodeRevertReason(err: unknown): string | null {
   if (hexData.length >= 10) {
     const selector = hexData.slice(0, 10).toLowerCase();
     const knownCustom: Record<string, string> = {
-      '0xfb8f41b2': 'ERC20InsufficientAllowance — approve the curve contract first.',
-      '0xe450d38c': 'ERC20InsufficientBalance — wallet balance is lower than swap amount.',
+      '0xfb8f41b2': 'ERC20InsufficientAllowance — approve the contract first.',
+      '0xe450d38c': 'ERC20InsufficientBalance — wallet balance is lower than amount.',
       '0x94280d62': 'Slippage exceeded — output fell below minAmountOut. Try a higher slippage preset.',
+      '0x2083cd40': 'InvalidPool — this pool address is not registered on the CL-V3 PositionManager.',
+      '0xce7e065e': 'InvalidPosition — this Position ID is invalid or already closed.',
+      '0x1ab7da6b': 'DeadlineExpired — transaction deadline expired; please retry.',
+      '0x5582f6b2': 'InsufficientUnlockedLiquidity — not enough unlocked liquidity in this position.',
+      '0x9c8d2cd2': 'InvalidRecipient — recipient address is invalid.',
+      '0x3e3f8f73': 'ApproveFailed — token approval failed inside the PositionManager.',
+      '0x64283d7b': 'ERC721IncorrectOwner — your connected wallet does not own this Position ID.',
+      '0x7e273289': 'ERC721NonexistentToken — this Position ID does not exist.',
+      '0xfb6339a4': 'TokenTransferCallFailed — token transfer failed; check balance and allowance.',
     };
     if (knownCustom[selector]) return knownCustom[selector];
     return `Contract reverted with custom error selector ${selector}`;

@@ -19,6 +19,7 @@ import { getExplorerAddressUrl, getExplorerTxUrl } from '@/config/chain';
 import {
   ALMM_ACTIVE_BIN_SELECTORS,
   AMMORA_GIWA_ALMM_POSITION_MANAGER,
+  AMMORA_GIWA_CLV3_POSITION_MANAGER,
   CURVE_POOL_GETTER_SELECTORS,
   GIWA_WETH_ADDRESS,
   LAST_CURVE_ADDRESS_STORAGE_KEY,
@@ -36,9 +37,17 @@ import {
   encodeAllowance,
   encodeApprove,
   encodeBalanceOf,
+  encodeClv3AddLiquidityToPosition,
+  encodeClv3ClaimPositionFees,
+  encodeClv3CreatePositionAndAddLiquidity,
+  encodeClv3GetPosition,
+  encodeClv3RemoveAllLiquidityAndClosePosition,
+  encodeClv3RemoveLiquidity,
+  encodeClv3TotalPositionLiquidity,
   encodeCurveMigrate,
   encodeCurveRead,
   encodeDecimals,
+  encodeErc721OwnerOf,
   encodeSymbol,
   ethCall,
   formatUnits,
@@ -60,6 +69,7 @@ import { getEthereumProvider, shortAddress } from '@/lib/wallet';
 const NOT_A_CURVE_MSG =
   'This address is not an active bonding curve contract — choose a token from the dropdown or paste its curve address.';
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
+const ERC721_TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const MAX_UINT256 = (1n << 256n) - 1n;
 const UNLIMITED_ALLOWANCE_THRESHOLD = 1n << 255n;
 
@@ -78,6 +88,13 @@ interface CurveStatusSnapshot {
 type LiquidityTab = 'add' | 'remove';
 type AddMode = 'create' | 'existing';
 type PoolFilterTab = 'ready' | 'upcoming';
+type PoolManagerKind = 'clv3' | 'almm';
+
+interface OwnedClv3Position {
+  tokenId: bigint;
+  liquidity: bigint;
+  matchesPool: boolean;
+}
 
 interface PoolListItem {
   curveAddress: `0x${string}`;
@@ -171,19 +188,53 @@ async function resolvePoolActiveBinId(poolAddr: `0x${string}`): Promise<number |
   return null;
 }
 
+function padTopicAddress(addr: string): `0x${string}` {
+  const clean = addr.toLowerCase().replace(/^0x/, '');
+  return `0x${clean.padStart(64, '0')}` as `0x${string}`;
+}
+
+function logsTouchAddress(logs: ReadonlyArray<LogLike>, targetAddr: string): boolean {
+  const target = targetAddr.toLowerCase().replace(/^0x/, '');
+  const padded = target.padStart(64, '0');
+  for (const log of logs) {
+    if (log.address && log.address.toLowerCase().replace(/^0x/, '') === target) return true;
+    for (const topic of log.topics ?? []) {
+      if (topic.toLowerCase().replace(/^0x/, '') === padded) return true;
+    }
+    const data = log.data ?? '';
+    if (data.startsWith('0x') && data.toLowerCase().includes(padded)) return true;
+  }
+  return false;
+}
+
+function hexContainsAddress(hex: string | undefined | null, targetAddr: string): boolean {
+  if (!hex || hex === '0x') return false;
+  const target = targetAddr.toLowerCase().replace(/^0x/, '');
+  return hex.toLowerCase().includes(target.padStart(64, '0'));
+}
+
 async function resolveGraduatedPoolAddress(
   curveAddr: `0x${string}`,
   baseToken: `0x${string}`,
   quoteToken: `0x${string}`,
   receiptLogs?: ReadonlyArray<LogLike>,
-): Promise<{ pool: `0x${string}`; activeBinId: number | null; source: string } | null> {
+): Promise<{
+  pool: `0x${string}`;
+  managerKind: PoolManagerKind;
+  activeBinId: number | null;
+  source: string;
+} | null> {
   const exclude = new Set<string>([
     ZERO_ADDRESS,
     curveAddr.toLowerCase(),
     baseToken.toLowerCase(),
     quoteToken.toLowerCase(),
     AMMORA_GIWA_ALMM_POSITION_MANAGER.toLowerCase(),
+    AMMORA_GIWA_CLV3_POSITION_MANAGER.toLowerCase(),
   ]);
+
+  const receiptTouchesClv3 = receiptLogs ? logsTouchAddress(receiptLogs, AMMORA_GIWA_CLV3_POSITION_MANAGER) : false;
+  const receiptTouchesAlmm = receiptLogs ? logsTouchAddress(receiptLogs, AMMORA_GIWA_ALMM_POSITION_MANAGER) : false;
 
   // 1. Direct view getters on the curve contract (fastest, most authoritative)
   const getterSettled = await Promise.allSettled(
@@ -196,24 +247,41 @@ async function resolveGraduatedPoolAddress(
     const addr = decodeAddress(hex).toLowerCase() as `0x${string}`;
     if (!/^0x[0-9a-f]{40}$/.test(addr) || exclude.has(addr)) continue;
     const activeBinId = await resolvePoolActiveBinId(addr);
-    return { pool: addr, activeBinId, source: 'curve contract' };
+    const managerKind: PoolManagerKind = receiptTouchesClv3
+      ? 'clv3'
+      : activeBinId !== null || receiptTouchesAlmm
+        ? 'almm'
+        : 'clv3';
+    return { pool: addr, managerKind, activeBinId, source: 'curve contract' };
   }
 
-  // 2. Fallback: inspect migration receipt logs (if available) or recent curve logs
+  // 2. Fallback: inspect migration receipt logs (if available) or recent 100k blocks of curve logs
   const logsToScan: LogLike[] = [];
+  let cachedLatestHex: string | null = null;
+  let cachedFromHex: string | null = null;
+
+  const ensureBlockRange = async () => {
+    if (cachedLatestHex && cachedFromHex) return { fromHex: cachedFromHex, latestHex: cachedLatestHex };
+    const latestHex = await queuedRpcPost<string>('eth_blockNumber', []);
+    if (!latestHex || !/^0x[0-9a-fA-F]+$/.test(latestHex)) return null;
+    const latest = BigInt(latestHex);
+    const from = latest > 100_000n ? latest - 100_000n : 0n;
+    cachedLatestHex = latestHex;
+    cachedFromHex = `0x${from.toString(16)}`;
+    return { fromHex: cachedFromHex, latestHex: cachedLatestHex };
+  };
+
   if (receiptLogs && receiptLogs.length > 0) {
     logsToScan.push(...receiptLogs);
   } else {
     try {
-      const latestHex = await queuedRpcPost<string>('eth_blockNumber', []);
-      if (latestHex && /^0x[0-9a-fA-F]+$/.test(latestHex)) {
-        const latest = BigInt(latestHex);
-        const from = latest > 100_000n ? latest - 100_000n : 0n;
+      const range = await ensureBlockRange();
+      if (range) {
         const logs = await queuedRpcPost<LogLike[]>('eth_getLogs', [
           {
             address: curveAddr,
-            fromBlock: `0x${from.toString(16)}`,
-            toBlock: latestHex,
+            fromBlock: range.fromHex,
+            toBlock: range.latestHex,
           },
         ]);
         if (Array.isArray(logs)) logsToScan.push(...logs);
@@ -223,21 +291,77 @@ async function resolveGraduatedPoolAddress(
     }
   }
 
+  // 3. Extra fallback: if curve logs did not include pool creation/transfer, check baseToken Transfer(from=curveAddr)
+  if (logsToScan.length === 0) {
+    try {
+      const range = await ensureBlockRange();
+      if (range) {
+        const transferLogs = await queuedRpcPost<LogLike[]>('eth_getLogs', [
+          {
+            address: baseToken,
+            topics: [ERC721_TRANSFER_TOPIC, padTopicAddress(curveAddr)],
+            fromBlock: range.fromHex,
+            toBlock: range.latestHex,
+          },
+        ]);
+        if (Array.isArray(transferLogs) && transferLogs.length > 0) {
+          logsToScan.push(...transferLogs);
+        }
+      }
+    } catch {
+      // ignore transfer probe failure
+    }
+  }
+
   if (logsToScan.length > 0) {
+    const clv3InLogs = receiptTouchesClv3 || logsTouchAddress(logsToScan, AMMORA_GIWA_CLV3_POSITION_MANAGER);
+    const almmInLogs = receiptTouchesAlmm || logsTouchAddress(logsToScan, AMMORA_GIWA_ALMM_POSITION_MANAGER);
     const candidates = extractCandidateAddressesFromLogs(logsToScan, exclude);
-    // Prefer a candidate that responds to an ALMM active-bin getter
+
+    // Check CL-V3 manager logs for matching candidate pool address if not already detected
+    if (!clv3InLogs && candidates.length > 0) {
+      try {
+        const range = await ensureBlockRange();
+        if (range) {
+          for (const cand of candidates.slice(0, 3)) {
+            const clv3PoolLogs = await queuedRpcPost<LogLike[]>('eth_getLogs', [
+              {
+                address: AMMORA_GIWA_CLV3_POSITION_MANAGER,
+                topics: [null, null, padTopicAddress(cand)],
+                fromBlock: range.fromHex,
+                toBlock: range.latestHex,
+              },
+            ]);
+            if (Array.isArray(clv3PoolLogs) && clv3PoolLogs.length > 0) {
+              return { pool: cand, managerKind: 'clv3', activeBinId: null, source: 'CL-V3 PositionManager logs' };
+            }
+          }
+        }
+      } catch {
+        // ignore CL-V3 log probe failure
+      }
+    }
+
+    // Prefer a candidate that responds to an ALMM active-bin getter (when CL-V3 was not seen in logs)
     for (const cand of candidates) {
       const activeBinId = await resolvePoolActiveBinId(cand);
       if (activeBinId !== null) {
-        return { pool: cand, activeBinId, source: 'migration event logs' };
+        return {
+          pool: cand,
+          managerKind: clv3InLogs ? 'clv3' : 'almm',
+          activeBinId: clv3InLogs ? null : activeBinId,
+          source: 'migration event logs',
+        };
       }
     }
+
     // Otherwise pick the first candidate that has deployed contract bytecode
     for (const cand of candidates.slice(0, 6)) {
       try {
         const code = await queuedRpcPost<string>('eth_getCode', [cand, 'latest']);
         if (code && code !== '0x' && code.length > 10) {
-          return { pool: cand, activeBinId: null, source: 'migration event logs' };
+          const managerKind: PoolManagerKind = almmInLogs && !clv3InLogs ? 'almm' : 'clv3';
+          return { pool: cand, managerKind, activeBinId: null, source: 'migration event logs' };
         }
       } catch {
         // skip
@@ -246,6 +370,99 @@ async function resolveGraduatedPoolAddress(
   }
 
   return null;
+}
+
+async function discoverOwnedClv3Positions(
+  userAddress: `0x${string}`,
+  targetPoolAddress?: string,
+): Promise<OwnedClv3Position[]> {
+  try {
+    const latestHex = await queuedRpcPost<string>('eth_blockNumber', []);
+    if (!latestHex || !/^0x[0-9a-fA-F]+$/.test(latestHex)) return [];
+    const latest = BigInt(latestHex);
+    const from = latest > 100_000n ? latest - 100_000n : 0n;
+
+    const logs = await queuedRpcPost<LogLike[]>('eth_getLogs', [
+      {
+        address: AMMORA_GIWA_CLV3_POSITION_MANAGER,
+        topics: [ERC721_TRANSFER_TOPIC, null, padTopicAddress(userAddress)],
+        fromBlock: `0x${from.toString(16)}`,
+        toBlock: latestHex,
+      },
+    ]);
+    if (!Array.isArray(logs) || logs.length === 0) return [];
+
+    // Collect unique tokenIds, newest first, capped to 20 to keep RPC light
+    const tokenIds: bigint[] = [];
+    const seen = new Set<string>();
+    for (let i = logs.length - 1; i >= 0 && tokenIds.length < 20; i--) {
+      const log = logs[i];
+      const tidTopic = log?.topics?.[3];
+      if (!tidTopic || !/^0x[0-9a-fA-F]{1,64}$/.test(tidTopic)) continue;
+      try {
+        const tid = BigInt(tidTopic);
+        if (tid <= 0n) continue;
+        const key = tid.toString();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        tokenIds.push(tid);
+      } catch {
+        // skip invalid topic
+      }
+    }
+
+    const userLower = userAddress.toLowerCase();
+    const poolValid = Boolean(targetPoolAddress && /^0x[0-9a-fA-F]{40}$/.test(targetPoolAddress.trim()));
+    const poolClean = poolValid ? targetPoolAddress!.trim().toLowerCase() : '';
+
+    const results = await Promise.allSettled(
+      tokenIds.map(async (tokenId): Promise<OwnedClv3Position | null> => {
+        const ownerHex = await ethCall(
+          AMMORA_GIWA_CLV3_POSITION_MANAGER,
+          encodeErc721OwnerOf(tokenId),
+          undefined,
+          true,
+        );
+        if (!ownerHex || ownerHex === '0x') return null;
+        const owner = decodeAddress(ownerHex).toLowerCase();
+        if (owner !== userLower) return null;
+
+        let liquidity = 0n;
+        let matchesPool = false;
+
+        const [liqRes, posRes] = await Promise.allSettled([
+          ethCall(AMMORA_GIWA_CLV3_POSITION_MANAGER, encodeClv3TotalPositionLiquidity(tokenId), undefined, true),
+          poolValid
+            ? ethCall(AMMORA_GIWA_CLV3_POSITION_MANAGER, encodeClv3GetPosition(tokenId), undefined, true)
+            : Promise.resolve('0x'),
+        ]);
+        if (liqRes.status === 'fulfilled' && liqRes.value && liqRes.value !== '0x') {
+          try {
+            liquidity = decodeUint256(liqRes.value);
+          } catch {
+            liquidity = 0n;
+          }
+        }
+        if (poolValid && posRes.status === 'fulfilled' && posRes.value && posRes.value !== '0x') {
+          matchesPool = hexContainsAddress(posRes.value, poolClean);
+        }
+
+        return { tokenId, liquidity, matchesPool };
+      }),
+    );
+
+    const owned: OwnedClv3Position[] = [];
+    for (const res of results) {
+      if (res.status === 'fulfilled' && res.value) owned.push(res.value);
+    }
+
+    return owned.sort((a, b) => {
+      if (a.matchesPool !== b.matchesPool) return a.matchesPool ? -1 : 1;
+      return b.tokenId > a.tokenId ? 1 : b.tokenId < a.tokenId ? -1 : 0;
+    });
+  } catch {
+    return [];
+  }
 }
 
 function LiquidityContent() {
@@ -276,10 +493,13 @@ function LiquidityContent() {
   const [addMode, setAddMode] = useState<AddMode>('create');
   const [showAdvanced, setShowAdvanced] = useState(false);
 
+  const [poolManagerKind, setPoolManagerKind] = useState<PoolManagerKind>('clv3');
   const [poolAddress, setPoolAddress] = useState('');
   const [poolResolveStatus, setPoolResolveStatus] = useState<'idle' | 'loading' | 'found' | 'not_found'>('idle');
   const [poolResolveNote, setPoolResolveNote] = useState<string | null>(null);
   const [positionId, setPositionId] = useState('');
+  const [ownedClv3Positions, setOwnedClv3Positions] = useState<OwnedClv3Position[]>([]);
+  const [loadingOwnedPositions, setLoadingOwnedPositions] = useState(false);
   const [baseAmountInput, setBaseAmountInput] = useState('');
   const [wethAmountInput, setWethAmountInput] = useState('0.001');
   const [removePct, setRemovePct] = useState<25 | 50 | 100>(100);
@@ -287,8 +507,12 @@ function LiquidityContent() {
   // Advanced / power-user options (hidden cleanly inside accordion)
   const [binIdInput, setBinIdInput] = useState('0');
   const [minSharesInput, setMinSharesInput] = useState('0');
+  const [minLiquidityInput, setMinLiquidityInput] = useState('0');
   const [rawWeiMode, setRawWeiMode] = useState(false);
   const [maxBinsOverride, setMaxBinsOverride] = useState('');
+
+  const activePositionManager =
+    poolManagerKind === 'clv3' ? AMMORA_GIWA_CLV3_POSITION_MANAGER : AMMORA_GIWA_ALMM_POSITION_MANAGER;
 
   // Manual Approve helper inside Advanced accordion
   const [manualApproveToken, setManualApproveToken] = useState<string>(GIWA_WETH_ADDRESS);
@@ -308,7 +532,7 @@ function LiquidityContent() {
   const [liqTxHash, setLiqTxHash] = useState<`0x${string}` | null>(null);
 
   const refreshPairState = useCallback(
-    async (snap: CurveStatusSnapshot | null) => {
+    async (snap: CurveStatusSnapshot | null, managerAddr: `0x${string}` = activePositionManager) => {
       if (!address || !snap) {
         setBaseBalanceRaw(null);
         setWethBalanceRaw(null);
@@ -320,18 +544,8 @@ function LiquidityContent() {
         const [bBalHex, wBalHex, bAllowHex, wAllowHex] = await Promise.all([
           ethCall(snap.baseToken, encodeBalanceOf(address), undefined, true),
           ethCall(GIWA_WETH_ADDRESS, encodeBalanceOf(address), undefined, true),
-          ethCall(
-            snap.baseToken,
-            encodeAllowance(address, AMMORA_GIWA_ALMM_POSITION_MANAGER),
-            undefined,
-            true,
-          ),
-          ethCall(
-            GIWA_WETH_ADDRESS,
-            encodeAllowance(address, AMMORA_GIWA_ALMM_POSITION_MANAGER),
-            undefined,
-            true,
-          ),
+          ethCall(snap.baseToken, encodeAllowance(address, managerAddr), undefined, true),
+          ethCall(GIWA_WETH_ADDRESS, encodeAllowance(address, managerAddr), undefined, true),
         ]);
         setBaseBalanceRaw(decodeUint256(bBalHex));
         setWethBalanceRaw(decodeUint256(wBalHex));
@@ -341,8 +555,22 @@ function LiquidityContent() {
         // leave previous values intact on transient RPC errors
       }
     },
-    [address],
+    [address, activePositionManager],
   );
+
+  const refreshOwnedPositions = useCallback(async () => {
+    if (!address || poolManagerKind !== 'clv3') {
+      setOwnedClv3Positions([]);
+      return;
+    }
+    setLoadingOwnedPositions(true);
+    try {
+      const list = await discoverOwnedClv3Positions(address, poolAddress);
+      setOwnedClv3Positions(list);
+    } finally {
+      setLoadingOwnedPositions(false);
+    }
+  }, [address, poolManagerKind, poolAddress]);
 
   const loadCurveStatus = useCallback(async (rawAddr: string) => {
     setErrorMsg(null);
@@ -414,20 +642,27 @@ function LiquidityContent() {
       if (next.status === 3) {
         setPoolAddress('');
         setPoolResolveStatus('loading');
-        setPoolResolveNote('Auto-resolving graduated ALMM pool address…');
+        setPoolResolveNote('Auto-resolving graduated pool address and type (CL-V3 / ALMM)…');
         void resolveGraduatedPoolAddress(curveAddr, next.baseToken, next.quoteToken).then((found) => {
           if (found) {
             setPoolAddress(found.pool);
+            setPoolManagerKind(found.managerKind);
             setPoolResolveStatus('found');
-            if (found.activeBinId !== null) {
+            if (found.managerKind === 'almm' && found.activeBinId !== null) {
               setBinIdInput(String(found.activeBinId));
-              setPoolResolveNote(`Auto-resolved from ${found.source} (active Bin ID: ${found.activeBinId}).`);
+              setPoolResolveNote(
+                `Auto-resolved ALMM pool from ${found.source} (active Bin ID: ${found.activeBinId}).`,
+              );
             } else {
-              setPoolResolveNote(`Auto-resolved from ${found.source}.`);
+              setPoolResolveNote(
+                `Auto-resolved ${found.managerKind === 'clv3' ? 'CL-V3' : 'ALMM'} pool from ${found.source}.`,
+              );
             }
           } else {
             setPoolResolveStatus('not_found');
-            setPoolResolveNote('Could not auto-detect pool address — paste the ALMM pool address from the migration tx on GIWA Explorer.');
+            setPoolResolveNote(
+              'Could not auto-detect pool address — paste the graduated pool address from the migration tx on GIWA Explorer.',
+            );
           }
         });
       } else {
@@ -595,8 +830,26 @@ function LiquidityContent() {
   }, [initialCurve, snapshot]);
 
   useEffect(() => {
-    void refreshPairState(snapshot);
-  }, [address, snapshot, refreshPairState]);
+    void refreshPairState(snapshot, activePositionManager);
+  }, [address, snapshot, activePositionManager, refreshPairState]);
+
+  useEffect(() => {
+    if (!address || poolManagerKind !== 'clv3' || snapshot?.status !== 3) {
+      setOwnedClv3Positions([]);
+      return;
+    }
+    let cancelled = false;
+    setLoadingOwnedPositions(true);
+    void discoverOwnedClv3Positions(address, poolAddress).then((list) => {
+      if (!cancelled) {
+        setOwnedClv3Positions(list);
+        setLoadingOwnedPositions(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [address, poolManagerKind, poolAddress, snapshot?.status]);
 
   async function handleGraduate() {
     setErrorMsg(null);
@@ -658,7 +911,7 @@ function LiquidityContent() {
         setCurveInput(curveAddr);
         userSelectedManuallyRef.current = true;
         setPoolResolveStatus('loading');
-        setPoolResolveNote('Auto-resolving graduated ALMM pool address from migration tx…');
+        setPoolResolveNote('Auto-resolving graduated pool address and type from migration tx…');
         void resolveGraduatedPoolAddress(
           curveAddr,
           snapshot.baseToken,
@@ -667,12 +920,17 @@ function LiquidityContent() {
         ).then((found) => {
           if (found) {
             setPoolAddress(found.pool);
+            setPoolManagerKind(found.managerKind);
             setPoolResolveStatus('found');
-            if (found.activeBinId !== null) {
+            if (found.managerKind === 'almm' && found.activeBinId !== null) {
               setBinIdInput(String(found.activeBinId));
-              setPoolResolveNote(`Auto-resolved from ${found.source} (active Bin ID: ${found.activeBinId}).`);
+              setPoolResolveNote(
+                `Auto-resolved ALMM pool from ${found.source} (active Bin ID: ${found.activeBinId}).`,
+              );
             } else {
-              setPoolResolveNote(`Auto-resolved from ${found.source}.`);
+              setPoolResolveNote(
+                `Auto-resolved ${found.managerKind === 'clv3' ? 'CL-V3' : 'ALMM'} pool from ${found.source}.`,
+              );
             }
           }
         });
@@ -773,11 +1031,13 @@ function LiquidityContent() {
         }
       }
 
+      const managerAddr = activePositionManager;
       const binId = Number.parseInt(binIdInput.trim() || '0', 10);
-      if (!Number.isInteger(binId) || binId < -8388608 || binId > 8388607) {
+      if (poolManagerKind === 'almm' && (!Number.isInteger(binId) || binId < -8388608 || binId > 8388607)) {
         throw new Error('Bin ID must be a valid int24 integer.');
       }
       const minimumShares = BigInt(minSharesInput.trim() || '0');
+      const minimumLiquidity = BigInt(minLiquidityInput.trim() || '0');
 
       // Sequential Rabby-style auto-approvals for whichever tokens need it
       const tokensToApprove: Array<{
@@ -793,7 +1053,7 @@ function LiquidityContent() {
         try {
           const hex = await ethCall(
             snapshot.baseToken,
-            encodeAllowance(address, AMMORA_GIWA_ALMM_POSITION_MANAGER),
+            encodeAllowance(address, managerAddr),
             undefined,
             true,
           );
@@ -818,7 +1078,7 @@ function LiquidityContent() {
         try {
           const hex = await ethCall(
             GIWA_WETH_ADDRESS,
-            encodeAllowance(address, AMMORA_GIWA_ALMM_POSITION_MANAGER),
+            encodeAllowance(address, managerAddr),
             undefined,
             true,
           );
@@ -846,7 +1106,7 @@ function LiquidityContent() {
         setLiqStepLabel(`Approving ${item.symbol} (${stepNum}/${totalSteps})...`);
         setLiqStatusMsg(`Step ${stepNum}/${totalSteps}: Confirm ${item.symbol} approval in your wallet...`);
 
-        const approveData = encodeApprove(AMMORA_GIWA_ALMM_POSITION_MANAGER, MAX_UINT256);
+        const approveData = encodeApprove(managerAddr, MAX_UINT256);
         let aHash: `0x${string}`;
         try {
           aHash = (await provider.request({
@@ -886,31 +1146,54 @@ function LiquidityContent() {
       setLiqStatusMsg('Simulating liquidity deposit on GIWA Sepolia...');
 
       const deadline = BigInt(Math.floor(Date.now() / 1000) + 1200);
-      const deposits = [{ binId, baseAmount: baseAmt, quoteAmount: wethAmt, minimumShares }];
-      const data =
-        addMode === 'create'
-          ? encodeAlmmCreatePosition({
-              pool: assertAddress(poolAddress, 'Graduated pool address'),
-              deposits,
-              recipient: address,
-              deadline,
-            })
-          : encodeAlmmAddLiquidityToPosition({
-              tokenId: BigInt(positionId.trim()),
-              deposits,
-              deadline,
-            });
+      let data: `0x${string}`;
+      if (poolManagerKind === 'clv3') {
+        data =
+          addMode === 'create'
+            ? encodeClv3CreatePositionAndAddLiquidity({
+                pool: assertAddress(poolAddress, 'Graduated pool address'),
+                baseAmount: baseAmt,
+                quoteAmount: wethAmt,
+                minimumLiquidity,
+                recipient: address,
+                deadline,
+              })
+            : encodeClv3AddLiquidityToPosition({
+                tokenId: BigInt(positionId.trim()),
+                baseAmount: baseAmt,
+                quoteAmount: wethAmt,
+                minimumLiquidity,
+                deadline,
+              });
+      } else {
+        const deposits = [{ binId, baseAmount: baseAmt, quoteAmount: wethAmt, minimumShares }];
+        data =
+          addMode === 'create'
+            ? encodeAlmmCreatePosition({
+                pool: assertAddress(poolAddress, 'Graduated pool address'),
+                deposits,
+                recipient: address,
+                deadline,
+              })
+            : encodeAlmmAddLiquidityToPosition({
+                tokenId: BigInt(positionId.trim()),
+                deposits,
+                deadline,
+              });
+      }
 
       try {
-        await simulateEthCall(address, AMMORA_GIWA_ALMM_POSITION_MANAGER, data);
+        await simulateEthCall(address, managerAddr, data);
       } catch (simErr) {
         const reason = decodeRevertReason(simErr);
         const isGenericRevert = !reason || /^execution reverted$/i.test(reason.trim());
         throw new Error(
           isGenericRevert
             ? addMode === 'existing'
-              ? 'Deposit simulation reverted — verify that you own this Position ID and that it belongs to the selected pool, or switch to Create New Position.'
-              : 'Deposit simulation reverted — verify the graduated ALMM pool address, Bin ID, and token balances.'
+              ? `Deposit simulation reverted — verify that you own this ${poolManagerKind === 'clv3' ? 'CL-V3' : 'ALMM'} Position ID and that it belongs to the selected pool, or switch to Create New Position.`
+              : poolManagerKind === 'clv3'
+                ? 'Deposit simulation reverted — verify the graduated CL-V3 pool address, token approvals, and balances.'
+                : 'Deposit simulation reverted — verify the graduated ALMM pool address, Bin ID, and token balances.'
             : `Deposit simulation reverted: ${reason}`,
         );
       }
@@ -923,7 +1206,7 @@ function LiquidityContent() {
           params: [
             {
               from: address,
-              to: AMMORA_GIWA_ALMM_POSITION_MANAGER,
+              to: managerAddr,
               data,
               value: '0x0' as `0x${string}`,
             },
@@ -949,7 +1232,8 @@ function LiquidityContent() {
         setLiqErrorMsg('Liquidity deposit reverted on-chain.');
       } else {
         setLiqStatusMsg('Liquidity added successfully!');
-        void refreshPairState(snapshot);
+        void refreshPairState(snapshot, managerAddr);
+        if (poolManagerKind === 'clv3') void refreshOwnedPositions();
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
@@ -981,26 +1265,61 @@ function LiquidityContent() {
       if (id <= 0n) {
         throw new Error('Enter a valid Position ID.');
       }
-      const computedBins = maxBinsOverride.trim()
-        ? Number.parseInt(maxBinsOverride.trim(), 10)
-        : removePct === 100
-          ? 16
-          : removePct === 50
-            ? 8
-            : 4;
-      if (!Number.isInteger(computedBins) || computedBins <= 0 || computedBins > 65535) {
-        throw new Error('Max bins must be between 1 and 65535.');
-      }
+      const managerAddr = activePositionManager;
       const deadline = BigInt(Math.floor(Date.now() / 1000) + 1200);
-      const data = encodeAlmmRemoveLiquidity({
-        tokenId: id,
-        maxBins: computedBins,
-        recipient: address,
-        deadline,
-      });
+      let data: `0x${string}`;
+
+      if (poolManagerKind === 'clv3') {
+        if (removePct === 100) {
+          data = encodeClv3RemoveAllLiquidityAndClosePosition({
+            tokenId: id,
+            minimumBaseAmount: 0n,
+            minimumQuoteAmount: 0n,
+            recipient: address,
+            deadline,
+          });
+        } else {
+          const totalHex = await ethCall(
+            AMMORA_GIWA_CLV3_POSITION_MANAGER,
+            encodeClv3TotalPositionLiquidity(id),
+            undefined,
+            true,
+          );
+          const totalLiq = decodeUint256(totalHex);
+          if (totalLiq <= 0n) {
+            throw new Error('This CL-V3 position currently has 0 liquidity.');
+          }
+          const liquidityToRemove = (totalLiq * BigInt(removePct)) / 100n;
+          data = encodeClv3RemoveLiquidity({
+            tokenId: id,
+            liquidity: liquidityToRemove > 0n ? liquidityToRemove : 1n,
+            minimumBaseAmount: 0n,
+            minimumQuoteAmount: 0n,
+            recipient: address,
+            deadline,
+          });
+        }
+      } else {
+        const computedBins = maxBinsOverride.trim()
+          ? Number.parseInt(maxBinsOverride.trim(), 10)
+          : removePct === 100
+            ? 16
+            : removePct === 50
+              ? 8
+              : 4;
+        if (!Number.isInteger(computedBins) || computedBins <= 0 || computedBins > 65535) {
+          throw new Error('Max bins must be between 1 and 65535.');
+        }
+        data = encodeAlmmRemoveLiquidity({
+          tokenId: id,
+          maxBins: computedBins,
+          recipient: address,
+          deadline,
+        });
+      }
 
       try {
-        await simulateEthCall(address, AMMORA_GIWA_ALMM_POSITION_MANAGER, data);
+        await simulateEthCall(address, managerAddr, data);
       } catch (simErr) {
         const reason = decodeRevertReason(simErr);
         throw new Error(
@@ -1015,7 +1334,7 @@ function LiquidityContent() {
         params: [
           {
             from: address,
-            to: AMMORA_GIWA_ALMM_POSITION_MANAGER,
+            to: managerAddr,
             data,
             value: '0x0' as `0x${string}`,
           },
@@ -1032,10 +1351,76 @@ function LiquidityContent() {
         setLiqErrorMsg('Remove liquidity transaction reverted on-chain.');
       } else {
         setLiqStatusMsg('Liquidity removed to your wallet!');
-        void refreshPairState(snapshot);
+        void refreshPairState(snapshot, managerAddr);
+        if (poolManagerKind === 'clv3') void refreshOwnedPositions();
       }
     } catch (err) {
       setLiqErrorMsg(friendlyRpcError(err, 'Failed to remove liquidity.'));
+    } finally {
+      setLiqStepLabel(null);
+      setLiqBusy(false);
+    }
+  }
+
+  async function handleClaimFees() {
+    setLiqErrorMsg(null);
+    setLiqStatusMsg(null);
+    setLiqTxHash(null);
+    const provider = getEthereumProvider();
+    if (!provider || !address) {
+      setLiqErrorMsg('Connect your browser wallet first.');
+      return;
+    }
+
+    setLiqBusy(true);
+    setLiqStepLabel('Claiming Fees...');
+    try {
+      const id = BigInt(positionId.trim() || '0');
+      if (id <= 0n) {
+        throw new Error('Enter or pick a valid CL-V3 Position ID first.');
+      }
+      const data = encodeClv3ClaimPositionFees({
+        tokenId: id,
+        recipient: address,
+      });
+
+      try {
+        await simulateEthCall(address, AMMORA_GIWA_CLV3_POSITION_MANAGER, data);
+      } catch (simErr) {
+        const reason = decodeRevertReason(simErr);
+        throw new Error(
+          reason
+            ? `Claim fees simulation reverted: ${reason}`
+            : 'Claim fees simulation reverted — confirm you own this CL-V3 Position ID.',
+        );
+      }
+
+      const hash = (await provider.request({
+        method: 'eth_sendTransaction',
+        params: [
+          {
+            from: address,
+            to: AMMORA_GIWA_CLV3_POSITION_MANAGER,
+            data,
+            value: '0x0' as `0x${string}`,
+          },
+        ],
+      })) as `0x${string}`;
+
+      setLiqTxHash(hash);
+      setLiqStatusMsg('Claim fees broadcast on GIWA Sepolia. Waiting for confirmation...');
+      const receipt = await waitForReceipt(hash);
+      if (!receipt) {
+        setLiqStatusMsg('Claim fees still pending — check explorer below.');
+      } else if (receipt.status !== '0x1') {
+        setLiqStatusMsg(null);
+        setLiqErrorMsg('Claim fees transaction reverted on-chain.');
+      } else {
+        setLiqStatusMsg('Fees claimed to your wallet!');
+        void refreshPairState(snapshot, AMMORA_GIWA_CLV3_POSITION_MANAGER);
+      }
+    } catch (err) {
+      setLiqErrorMsg(friendlyRpcError(err, 'Failed to claim fees.'));
     } finally {
       setLiqStepLabel(null);
       setLiqBusy(false);
@@ -1063,7 +1448,7 @@ function LiquidityContent() {
       if (amt <= 0n) {
         throw new Error('Enter an approval amount greater than 0.');
       }
-      const data = encodeApprove(AMMORA_GIWA_ALMM_POSITION_MANAGER, amt);
+      const data = encodeApprove(activePositionManager, amt);
       const hash = (await provider.request({
         method: 'eth_sendTransaction',
         params: [
@@ -1085,8 +1470,10 @@ function LiquidityContent() {
         setLiqStatusMsg(null);
         setLiqErrorMsg('Manual approval reverted.');
       } else {
-        setLiqStatusMsg(`Approved ${manualApproveAmount} tokens for ALMM PositionManager.`);
-        void refreshPairState(snapshot);
+        setLiqStatusMsg(
+          `Approved ${manualApproveAmount} tokens for ${poolManagerKind === 'clv3' ? 'CL-V3' : 'ALMM'} PositionManager.`,
+        );
+        void refreshPairState(snapshot, activePositionManager);
       }
     } catch (err) {
       setLiqErrorMsg(friendlyRpcError(err, 'Approval failed.'));
@@ -1371,7 +1758,7 @@ function LiquidityContent() {
               {snapshot.status === 3 && (
                 <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-emerald-700">
                   <CheckCircle2 className="h-4 w-4" />
-                  Pool is live on ALMM — ready for liquidity.
+                  Pool is live on {poolManagerKind === 'clv3' ? 'CL-V3' : 'ALMM'} — ready for liquidity.
                 </div>
               )}
             </div>
@@ -1461,13 +1848,18 @@ function LiquidityContent() {
               Add / Remove Liquidity
             </h2>
             <p className="mt-0.5 text-xs text-graphite-500 sm:text-sm">
-              Supply or withdraw tokens for graduated ALMM pools with automatic 1-click approvals.
+              Supply or withdraw tokens for graduated {poolManagerKind === 'clv3' ? 'CL-V3' : 'ALMM'} pools with automatic 1-click approvals.
             </p>
           </div>
           {isGraduated && (
-            <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700">
-              Pool Live
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="rounded-full border border-graphite-100 bg-canvas px-2.5 py-1 font-mono text-[11px] font-medium text-graphite-700">
+                {poolManagerKind === 'clv3' ? 'CL-V3' : 'ALMM'}
+              </span>
+              <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700">
+                Pool Live
+              </span>
+            </div>
           )}
         </div>
 
@@ -1596,7 +1988,7 @@ function LiquidityContent() {
                       dir="ltr"
                       value={poolAddress}
                       onChange={(e) => setPoolAddress(e.target.value)}
-                      placeholder="0x... ALMM pool address"
+                      placeholder={`0x... ${poolManagerKind === 'clv3' ? 'CL-V3' : 'ALMM'} pool address`}
                       className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 font-mono text-xs sm:text-sm text-graphite-900"
                     />
                     {poolResolveNote && (
@@ -1614,17 +2006,55 @@ function LiquidityContent() {
                     )}
                   </label>
                 ) : (
-                  <label className="block space-y-1.5">
-                    <span className="text-xs font-medium text-graphite-700">Position ID</span>
-                    <input
-                      type="number"
-                      min="1"
-                      value={positionId}
-                      onChange={(e) => setPositionId(e.target.value)}
-                      placeholder="e.g. 1"
-                      className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 font-mono text-xs sm:text-sm text-graphite-900 sm:max-w-xs"
-                    />
-                  </label>
+                  <div className="space-y-2">
+                    <label className="block space-y-1.5">
+                      <span className="text-xs font-medium text-graphite-700">Position ID</span>
+                      <input
+                        type="number"
+                        min="1"
+                        value={positionId}
+                        onChange={(e) => setPositionId(e.target.value)}
+                        placeholder={poolManagerKind === 'clv3' ? 'e.g. 4910' : 'e.g. 1'}
+                        className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 font-mono text-xs sm:text-sm text-graphite-900 sm:max-w-xs"
+                      />
+                    </label>
+                    {poolManagerKind === 'clv3' && address && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        {loadingOwnedPositions ? (
+                          <span className="text-graphite-500">Scanning your CL-V3 positions…</span>
+                        ) : ownedClv3Positions.length > 0 ? (
+                          <>
+                            <span className="text-graphite-500">Your positions:</span>
+                            {ownedClv3Positions.map((pos) => (
+                              <button
+                                key={pos.tokenId.toString()}
+                                type="button"
+                                onClick={() => setPositionId(pos.tokenId.toString())}
+                                className={`rounded-md border px-2 py-0.5 font-mono transition ${
+                                  positionId.trim() === pos.tokenId.toString()
+                                    ? 'border-accent-600 bg-accent-50 text-accent-600'
+                                    : pos.matchesPool
+                                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:border-emerald-500'
+                                      : 'border-graphite-100 bg-canvas text-graphite-700 hover:border-accent-600'
+                                }`}
+                              >
+                                #{pos.tokenId.toString()}
+                                {pos.matchesPool ? ' • pool' : ''}
+                              </button>
+                            ))}
+                            <button
+                              type="button"
+                              onClick={() => void refreshOwnedPositions()}
+                              title="Rescan CL-V3 positions"
+                              className="rounded p-1 text-graphite-500 hover:text-accent-600"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                            </button>
+                          </>
+                        ) : null}
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {/* Auto-wired Pair Inputs with Balances & Exact BigInt Presets */}
@@ -1752,17 +2182,55 @@ function LiquidityContent() {
               </div>
             ) : (
               <div className="space-y-4">
-                <label className="block space-y-1.5">
-                  <span className="text-xs font-medium text-graphite-700">Position ID</span>
-                  <input
-                    type="number"
-                    min="1"
-                    value={positionId}
-                    onChange={(e) => setPositionId(e.target.value)}
-                    placeholder="e.g. 1"
-                    className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 font-mono text-sm text-graphite-900 sm:max-w-xs"
-                  />
-                </label>
+                <div className="space-y-2">
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-medium text-graphite-700">Position ID</span>
+                    <input
+                      type="number"
+                      min="1"
+                      value={positionId}
+                      onChange={(e) => setPositionId(e.target.value)}
+                      placeholder={poolManagerKind === 'clv3' ? 'e.g. 4910' : 'e.g. 1'}
+                      className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 font-mono text-sm text-graphite-900 sm:max-w-xs"
+                    />
+                  </label>
+                  {poolManagerKind === 'clv3' && address && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      {loadingOwnedPositions ? (
+                        <span className="text-graphite-500">Scanning your CL-V3 positions…</span>
+                      ) : ownedClv3Positions.length > 0 ? (
+                        <>
+                          <span className="text-graphite-500">Your positions:</span>
+                          {ownedClv3Positions.map((pos) => (
+                            <button
+                              key={pos.tokenId.toString()}
+                              type="button"
+                              onClick={() => setPositionId(pos.tokenId.toString())}
+                              className={`rounded-md border px-2 py-0.5 font-mono transition ${
+                                positionId.trim() === pos.tokenId.toString()
+                                  ? 'border-accent-600 bg-accent-50 text-accent-600'
+                                  : pos.matchesPool
+                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:border-emerald-500'
+                                    : 'border-graphite-100 bg-canvas text-graphite-700 hover:border-accent-600'
+                              }`}
+                            >
+                              #{pos.tokenId.toString()}
+                              {pos.matchesPool ? ' • pool' : ''}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() => void refreshOwnedPositions()}
+                            title="Rescan CL-V3 positions"
+                            className="rounded p-1 text-graphite-500 hover:text-accent-600"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                          </button>
+                        </>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
 
                 <div className="space-y-2">
                   <span className="text-xs font-medium text-graphite-700">Percent to remove</span>
@@ -1784,15 +2252,27 @@ function LiquidityContent() {
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={liqBusy || !address || !isOnGiwaSepolia}
-                  onClick={() => void handleRemoveLiquidity()}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-accent-600 px-4 py-3 text-sm font-medium text-white transition hover:bg-accent-500 disabled:cursor-not-allowed disabled:bg-graphite-300"
-                >
-                  {liqBusy && <RefreshCw className="h-4 w-4 animate-spin" />}
-                  {liqStepLabel || `Remove ${removePct}% Liquidity`}
-                </button>
+                <div className={poolManagerKind === 'clv3' ? 'grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_auto]' : ''}>
+                  <button
+                    type="button"
+                    disabled={liqBusy || !address || !isOnGiwaSepolia}
+                    onClick={() => void handleRemoveLiquidity()}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-accent-600 px-4 py-3 text-sm font-medium text-white transition hover:bg-accent-500 disabled:cursor-not-allowed disabled:bg-graphite-300"
+                  >
+                    {liqBusy && <RefreshCw className="h-4 w-4 animate-spin" />}
+                    {liqStepLabel || `Remove ${removePct}% Liquidity`}
+                  </button>
+                  {poolManagerKind === 'clv3' && (
+                    <button
+                      type="button"
+                      disabled={liqBusy || !address || !isOnGiwaSepolia}
+                      onClick={() => void handleClaimFees()}
+                      className="inline-flex items-center justify-center gap-2 rounded-lg border border-graphite-100 bg-canvas px-4 py-3 text-sm font-medium text-graphite-900 transition hover:border-accent-600 hover:text-accent-600 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Claim Fees
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -1809,36 +2289,71 @@ function LiquidityContent() {
 
               {showAdvanced && (
                 <div className="mt-3 space-y-4 rounded-xl border border-graphite-100 bg-canvas p-4 text-xs">
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    <label className="space-y-1">
-                      <span className="text-[11px] text-graphite-500">Bin ID (int24)</span>
-                      <input
-                        type="number"
-                        value={binIdInput}
-                        onChange={(e) => setBinIdInput(e.target.value)}
-                        className="w-full rounded-lg border border-graphite-100 bg-surface px-2.5 py-2 font-mono text-graphite-900"
-                      />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-[11px] text-graphite-500">Minimum Shares (raw)</span>
-                      <input
-                        type="text"
-                        value={minSharesInput}
-                        onChange={(e) => setMinSharesInput(e.target.value)}
-                        className="w-full rounded-lg border border-graphite-100 bg-surface px-2.5 py-2 font-mono text-graphite-900"
-                      />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-[11px] text-graphite-500">Max Bins (Remove override)</span>
-                      <input
-                        type="number"
-                        value={maxBinsOverride}
-                        onChange={(e) => setMaxBinsOverride(e.target.value)}
-                        placeholder="auto"
-                        className="w-full rounded-lg border border-graphite-100 bg-surface px-2.5 py-2 font-mono text-graphite-900"
-                      />
-                    </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-graphite-700">Position Manager</span>
+                    <div className="inline-flex rounded-lg border border-graphite-100 bg-surface p-0.5">
+                      {(['clv3', 'almm'] as const).map((kind) => (
+                        <button
+                          key={kind}
+                          type="button"
+                          onClick={() => setPoolManagerKind(kind)}
+                          className={`rounded-md px-3 py-1 text-[11px] font-medium transition ${
+                            poolManagerKind === kind
+                              ? 'bg-accent-600 text-white'
+                              : 'text-graphite-700 hover:text-graphite-900'
+                          }`}
+                        >
+                          {kind === 'clv3' ? 'CL-V3' : 'ALMM'}
+                        </button>
+                      ))}
+                    </div>
                   </div>
+
+                  {poolManagerKind === 'clv3' ? (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-graphite-500">Min Liquidity (CL-V3)</span>
+                        <input
+                          type="text"
+                          value={minLiquidityInput}
+                          onChange={(e) => setMinLiquidityInput(e.target.value)}
+                          placeholder="0"
+                          className="w-full rounded-lg border border-graphite-100 bg-surface px-2.5 py-2 font-mono text-graphite-900"
+                        />
+                      </label>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-graphite-500">Bin ID (int24)</span>
+                        <input
+                          type="number"
+                          value={binIdInput}
+                          onChange={(e) => setBinIdInput(e.target.value)}
+                          className="w-full rounded-lg border border-graphite-100 bg-surface px-2.5 py-2 font-mono text-graphite-900"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-graphite-500">Minimum Shares (raw)</span>
+                        <input
+                          type="text"
+                          value={minSharesInput}
+                          onChange={(e) => setMinSharesInput(e.target.value)}
+                          className="w-full rounded-lg border border-graphite-100 bg-surface px-2.5 py-2 font-mono text-graphite-900"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-graphite-500">Max Bins (Remove override)</span>
+                        <input
+                          type="number"
+                          value={maxBinsOverride}
+                          onChange={(e) => setMaxBinsOverride(e.target.value)}
+                          placeholder="auto"
+                          className="w-full rounded-lg border border-graphite-100 bg-surface px-2.5 py-2 font-mono text-graphite-900"
+                        />
+                      </label>
+                    </div>
+                  )}
 
                   <label className="inline-flex items-center gap-2 text-[11px] text-graphite-700">
                     <input
@@ -1851,14 +2366,14 @@ function LiquidityContent() {
 
                   <div className="space-y-2 border-t border-graphite-100 pt-3">
                     <div className="text-[11px] font-medium text-graphite-700">
-                      Manual Token Approval (
+                      Manual Token Approval ({poolManagerKind === 'clv3' ? 'CL-V3' : 'ALMM'}{' '}
                       <a
-                        href={getExplorerAddressUrl(AMMORA_GIWA_ALMM_POSITION_MANAGER)}
+                        href={getExplorerAddressUrl(activePositionManager)}
                         target="_blank"
                         rel="noreferrer"
                         className="font-mono text-accent-600 hover:underline"
                       >
-                        {shortAddress(AMMORA_GIWA_ALMM_POSITION_MANAGER)}
+                        {shortAddress(activePositionManager)}
                       </a>
                       )
                     </div>
