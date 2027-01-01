@@ -197,6 +197,7 @@ interface OwnedClv3Position {
   tokenId: bigint;
   liquidity: bigint;
   matchesPool: boolean;
+  isLockedGraduation?: boolean;
 }
 
 interface PoolListItem {
@@ -818,7 +819,8 @@ async function resolveGraduatedPoolAddress(
   return null;
 }
 
-const CLV3_POSITIONS_STORAGE_PREFIX = 'liberty:clv3-positions:v1:';
+const CLV3_POSITIONS_STORAGE_PREFIX = 'liberty:clv3-positions:v2:';
+const CLV3_LOCKED_STORAGE_PREFIX = 'liberty:clv3-locked:v1:';
 const TOKEN_OF_OWNER_BY_INDEX_SELECTOR = '0x2f745c59'; // tokenOfOwnerByIndex(address,uint256)
 const POSITION_SCAN_CHUNK_BLOCKS = 10_000n;
 const POSITION_SCAN_MAX_LOOKBACK_BLOCKS = 200_000n;
@@ -880,6 +882,33 @@ function removeCachedPositionRef(userAddress: string, tokenId: string) {
     window.localStorage.setItem(
       `${CLV3_POSITIONS_STORAGE_PREFIX}${userAddress.toLowerCase()}`,
       JSON.stringify(remaining),
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function readLockedPositionIds(userAddress: string): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.localStorage.getItem(`${CLV3_LOCKED_STORAGE_PREFIX}${userAddress.toLowerCase()}`);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((v): v is string => typeof v === 'string' && v.length > 0));
+  } catch {
+    return new Set();
+  }
+}
+
+function addLockedPositionId(userAddress: string, tokenId: string) {
+  if (typeof window === 'undefined' || !tokenId) return;
+  try {
+    const set = readLockedPositionIds(userAddress);
+    set.add(tokenId);
+    window.localStorage.setItem(
+      `${CLV3_LOCKED_STORAGE_PREFIX}${userAddress.toLowerCase()}`,
+      JSON.stringify(Array.from(set).slice(0, 50)),
     );
   } catch {
     // ignore storage quota errors
@@ -960,6 +989,8 @@ async function discoverOwnedClv3Positions(
   const candidateIds: bigint[] = [];
   const seenIds = new Set<string>();
   const knownPoolMatches = new Set<string>();
+  const lockedIds = readLockedPositionIds(userAddress);
+  const gradAdapterLower = AMMORA_V4_GRADUATION_ADAPTER.toLowerCase();
 
   const pushCandidate = (tid: bigint, isPoolMatch = false) => {
     if (tid <= 0n) return;
@@ -1078,10 +1109,18 @@ async function discoverOwnedClv3Positions(
           if (trRes.status === 'fulfilled' && Array.isArray(trRes.value)) {
             if (diag) diag.transferLogs += trRes.value.length;
             for (let i = trRes.value.length - 1; i >= 0; i--) {
-              const tidTopic = trRes.value[i]?.topics?.[3];
+              const log = trRes.value[i];
+              const tidTopic = log?.topics?.[3];
               if (!tidTopic || !/^0x[0-9a-fA-F]{1,64}$/.test(tidTopic)) continue;
               try {
-                pushCandidate(BigInt(tidTopic), false);
+                const tid = BigInt(tidTopic);
+                const fromAddr = decodeTopicAddress(log?.topics?.[1]);
+                if (fromAddr && fromAddr.toLowerCase() === gradAdapterLower) {
+                  const idStr = tid.toString();
+                  lockedIds.add(idStr);
+                  addLockedPositionId(userAddress, idStr);
+                }
+                pushCandidate(tid, false);
               } catch {
                 // skip
               }
@@ -1190,7 +1229,10 @@ async function discoverOwnedClv3Positions(
         return null;
       }
 
-      return { pos: { tokenId, liquidity, matchesPool }, pool: resolvedPool };
+      return {
+        pos: { tokenId, liquidity, matchesPool, isLockedGraduation: lockedIds.has(tokenId.toString()) },
+        pool: resolvedPool,
+      };
     }),
   );
 
@@ -1206,6 +1248,9 @@ async function discoverOwnedClv3Positions(
   writeCachedPositionRefs(userAddress, cacheOut);
 
   return owned.sort((a, b) => {
+    if (Boolean(a.isLockedGraduation) !== Boolean(b.isLockedGraduation)) {
+      return a.isLockedGraduation ? 1 : -1;
+    }
     if (a.matchesPool !== b.matchesPool) return a.matchesPool ? -1 : 1;
     const aActive = a.liquidity > 0n ? 1 : 0;
     const bActive = b.liquidity > 0n ? 1 : 0;
@@ -1344,6 +1389,7 @@ function LiquidityContent() {
     };
     const closedAtStart = getActiveClosedIds();
     // Optimistically display cached positions in 0ms while live verification runs
+    const lockedAtStart = readLockedPositionIds(address);
     const cachedRefs = readCachedPositionRefs(address).filter((ref) => !closedAtStart.has(ref.tokenId));
     if (cachedRefs.length > 0 && poolAddress.trim()) {
       const poolLower = poolAddress.trim().toLowerCase();
@@ -1354,6 +1400,7 @@ function LiquidityContent() {
             tokenId: BigInt(ref.tokenId),
             liquidity: 1n,
             matchesPool: Boolean(ref.pool && ref.pool.toLowerCase() === poolLower),
+            isLockedGraduation: lockedAtStart.has(ref.tokenId),
           });
         } catch {
           // ignore
@@ -1361,7 +1408,7 @@ function LiquidityContent() {
       }
       if (quickList.length > 0) {
         setOwnedClv3Positions((prev) => (prev.length > 0 ? prev : quickList));
-        const quickBest = quickList.find((p) => p.matchesPool);
+        const quickBest = quickList.find((p) => p.matchesPool && !p.isLockedGraduation);
         if (quickBest) {
           setPositionId((prev) => (prev.trim() ? prev : quickBest.tokenId.toString()));
         }
@@ -1388,10 +1435,13 @@ function LiquidityContent() {
         const errPart = diag.lastErr ? `, err: ${diag.lastErr}` : '';
         setPositionsDiag(`${balPart}, ${logPart}${errPart}`);
       }
-      const best = list.find((p) => p.matchesPool && p.liquidity > 0n);
+      const best = list.find((p) => p.matchesPool && p.liquidity > 0n && !p.isLockedGraduation);
       setPositionId((prev) => {
         const trimmed = prev.trim();
-        if (trimmed && !activeClosed.has(trimmed)) return prev;
+        const prevIsLocked = trimmed
+          ? list.some((p) => p.tokenId.toString() === trimmed && p.isLockedGraduation)
+          : false;
+        if (trimmed && !activeClosed.has(trimmed) && !prevIsLocked) return prev;
         return best ? best.tokenId.toString() : '';
       });
     } finally {
@@ -2153,6 +2203,7 @@ function LiquidityContent() {
         setLiqStatusMsg(null);
         setLiqErrorMsg('Liquidity deposit reverted on-chain.');
       } else {
+        setLiqErrorMsg(null);
         setLiqStatusMsg('Liquidity added successfully!');
         setBaseAmountInput('');
         if (poolManagerKind === 'clv3') {
@@ -2319,7 +2370,7 @@ function LiquidityContent() {
             removeCachedPositionRef(address, closedStr);
             const remaining = ownedClv3Positions.filter((p) => p.tokenId.toString() !== closedStr);
             setOwnedClv3Positions((prev) => prev.filter((p) => p.tokenId.toString() !== closedStr));
-            const nextBest = remaining.find((p) => p.matchesPool && p.liquidity > 0n);
+            const nextBest = remaining.find((p) => p.matchesPool && p.liquidity > 0n && !p.isLockedGraduation);
             setPositionId(nextBest ? nextBest.tokenId.toString() : '');
             throw new Error(`Position #${closedStr} is already closed — removed from list.`);
           }
@@ -2341,6 +2392,16 @@ function LiquidityContent() {
             }
           }
           diagSuffix = ` [#${id.toString()}: owner=${ownerStatus}, liq=${liqStatus}${poolStatus}]`;
+          if (ownerStatus === 'ok' && liqStatus !== '?' && liqStatus !== '0' && liqStatus !== 'reverted' && removePct === 100) {
+            const lockedStr = id.toString();
+            addLockedPositionId(address, lockedStr);
+            setOwnedClv3Positions((prev) =>
+              prev.map((p) => (p.tokenId.toString() === lockedStr ? { ...p, isLockedGraduation: true } : p)),
+            );
+            throw new Error(
+              `Initial graduation liquidity from AmmoraV4GraduationAdapter is locked by the contract.${diagSuffix}`,
+            );
+          }
         }
         const reason = extractDetailedRevertInfo(simErr);
         throw new Error(
@@ -2371,6 +2432,7 @@ function LiquidityContent() {
         setLiqStatusMsg(null);
         setLiqErrorMsg('Remove liquidity transaction reverted on-chain.');
       } else {
+        setLiqErrorMsg(null);
         setLiqStatusMsg('Liquidity removed to your wallet!');
         if (poolManagerKind === 'clv3' && removePct === 100) {
           const closedStr = id.toString();
@@ -2378,7 +2440,7 @@ function LiquidityContent() {
           removeCachedPositionRef(address, closedStr);
           const remaining = ownedClv3Positions.filter((p) => p.tokenId.toString() !== closedStr);
           setOwnedClv3Positions((prev) => prev.filter((p) => p.tokenId.toString() !== closedStr));
-          const nextBest = remaining.find((p) => p.matchesPool && p.liquidity > 0n);
+          const nextBest = remaining.find((p) => p.matchesPool && p.liquidity > 0n && !p.isLockedGraduation);
           setPositionId(nextBest ? nextBest.tokenId.toString() : '');
         }
         triggerPostTxRefresh(snapshot, managerAddr);
@@ -2445,6 +2507,7 @@ function LiquidityContent() {
         setLiqStatusMsg(null);
         setLiqErrorMsg('Claim fees transaction reverted on-chain.');
       } else {
+        setLiqErrorMsg(null);
         setLiqStatusMsg('Fees claimed to your wallet!');
         triggerPostTxRefresh(snapshot, AMMORA_GIWA_CLV3_POSITION_MANAGER);
       }
@@ -3270,6 +3333,7 @@ function LiquidityContent() {
                         {ownedClv3Positions.map((pos) => {
                           const selected = positionId.trim() === pos.tokenId.toString();
                           const isActive = pos.liquidity > 0n;
+                          const isLocked = Boolean(pos.isLockedGraduation);
                           return (
                             <button
                               key={pos.tokenId.toString()}
@@ -3277,29 +3341,37 @@ function LiquidityContent() {
                               onClick={() => setPositionId(pos.tokenId.toString())}
                               className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 font-mono text-xs font-medium transition ${
                                 selected
-                                  ? 'border-accent-600 bg-accent-50 text-accent-600'
-                                  : pos.matchesPool && isActive
-                                    ? 'border-emerald-300 bg-emerald-50/70 text-emerald-700 hover:border-emerald-500'
-                                    : 'border-graphite-100 bg-canvas text-graphite-700 hover:border-accent-600'
+                                  ? isLocked
+                                    ? 'border-amber-400/70 bg-amber-50/60 text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/30 dark:text-amber-300'
+                                    : 'border-accent-600 bg-accent-50 text-accent-600'
+                                  : isLocked
+                                    ? 'border-amber-300/60 bg-amber-50/40 text-amber-800 hover:border-amber-400 dark:border-amber-500/30 dark:bg-amber-950/20 dark:text-amber-300'
+                                    : pos.matchesPool && isActive
+                                      ? 'border-emerald-300 bg-emerald-50/70 text-emerald-700 hover:border-emerald-500'
+                                      : 'border-graphite-100 bg-canvas text-graphite-700 hover:border-accent-600'
                               }`}
                             >
                               <span>Position #{pos.tokenId.toString()}</span>
                               <span
                                 className={`rounded px-1.5 py-0.5 font-sans text-[10px] font-medium ${
-                                  pos.matchesPool && isActive
-                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                                    : isActive
-                                      ? 'bg-graphite-100 text-graphite-600'
-                                      : 'bg-graphite-100 text-graphite-500'
+                                  isLocked
+                                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                    : pos.matchesPool && isActive
+                                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                      : isActive
+                                        ? 'bg-graphite-100 text-graphite-600'
+                                        : 'bg-graphite-100 text-graphite-500'
                                 }`}
                               >
-                                {pos.matchesPool
-                                  ? isActive
-                                    ? 'Active'
-                                    : 'Closed'
-                                  : isActive
-                                    ? 'Other pool'
-                                    : 'Closed'}
+                                {isLocked
+                                  ? 'Graduation LP (Locked)'
+                                  : pos.matchesPool
+                                    ? isActive
+                                      ? 'Active'
+                                      : 'Closed'
+                                    : isActive
+                                      ? 'Other pool'
+                                      : 'Closed'}
                               </span>
                             </button>
                           );
@@ -3320,6 +3392,14 @@ function LiquidityContent() {
                           <div className="mt-1 font-mono text-[10px] text-graphite-400">{positionsDiag}</div>
                         )}
                       </div>
+                    )}
+
+                    {ownedClv3Positions.some(
+                      (p) => p.tokenId.toString() === positionId.trim() && p.isLockedGraduation,
+                    ) && (
+                      <p className="rounded-lg border border-amber-300/40 bg-amber-50/40 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-950/20 dark:text-amber-300">
+                        Initial graduation liquidity from AmmoraV4GraduationAdapter is locked by the contract.
+                      </p>
                     )}
 
                     <button
@@ -3383,7 +3463,15 @@ function LiquidityContent() {
                 <div className={poolManagerKind === 'clv3' ? 'grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_auto]' : ''}>
                   <button
                     type="button"
-                    disabled={liqBusy || !address || !isOnGiwaSepolia || !positionId.trim()}
+                    disabled={
+                      liqBusy ||
+                      !address ||
+                      !isOnGiwaSepolia ||
+                      !positionId.trim() ||
+                      ownedClv3Positions.some(
+                        (p) => p.tokenId.toString() === positionId.trim() && p.isLockedGraduation,
+                      )
+                    }
                     onClick={() => void handleRemoveLiquidity()}
                     className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-accent-600 px-4 py-3 text-sm font-medium text-white transition hover:bg-accent-500 disabled:cursor-not-allowed disabled:bg-graphite-300"
                   >
