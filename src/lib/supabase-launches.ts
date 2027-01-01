@@ -99,12 +99,22 @@ export function launchToSupabaseRow(item: DiscoveredLaunch): SupabaseLaunchRow {
   };
 }
 
+let loggedMissingSupabase = false;
+
 export async function readLaunchesFromSupabaseServer(
   timeoutMs: number = DEFAULT_SUPABASE_TIMEOUT_MS,
   options?: { noStore?: boolean; revalidate?: number },
 ): Promise<DiscoveredLaunch[]> {
   const cfg = getSupabaseConfig();
-  if (!cfg) return [];
+  if (!cfg) {
+    if (!loggedMissingSupabase) {
+      loggedMissingSupabase = true;
+      console.error(
+        '[supabase-launches] Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY — skipping Supabase read.',
+      );
+    }
+    return [];
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const useNoStore = Boolean(options?.noStore);
@@ -128,7 +138,7 @@ export async function readLaunchesFromSupabaseServer(
     // Bulletproof fallback: if a live table differs in optional columns (HTTP 400),
     // fall back to select=* and drop bloated metadata_uri immediately in JS.
     if (!res.ok && res.status === 400) {
-      console.warn(
+      console.error(
         `[supabase-launches] Explicit selectCols returned HTTP ${res.status}; falling back to select=*`,
       );
       res = await fetch(
@@ -137,7 +147,7 @@ export async function readLaunchesFromSupabaseServer(
       );
     }
     if (!res.ok) {
-      console.warn(`[supabase-launches] readLaunches failed with HTTP ${res.status}`);
+      console.error(`[supabase-launches] readLaunches failed with HTTP ${res.status}`);
       return [];
     }
     const json = (await res.json()) as unknown;

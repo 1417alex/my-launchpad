@@ -4,7 +4,11 @@ import { BRAND_CONFIG } from '@/config/brand';
 import { DEFAULT_PROPOSAL } from '@/lib/demo-data';
 import type { MediaAssetMetadata, PersistedStore } from '@/types/launchpad';
 
-const DATA_ROOT = path.join(process.cwd(), '.local-data');
+const IS_READONLY_FS =
+  Boolean(process.env.VERCEL) || process.cwd().startsWith('/var/task');
+const DATA_ROOT = IS_READONLY_FS
+  ? path.join('/tmp', '.local-data')
+  : path.join(process.cwd(), '.local-data');
 const STORE_PATH = path.join(DATA_ROOT, 'store.json');
 const MEDIA_DIR = path.join(DATA_ROOT, 'media');
 const METADATA_DIR = path.join(DATA_ROOT, 'metadata');
@@ -15,8 +19,16 @@ export function getLocalDataPaths() {
 }
 
 export function ensureLocalDirectories(): void {
-  fs.mkdirSync(MEDIA_DIR, { recursive: true });
-  fs.mkdirSync(METADATA_DIR, { recursive: true });
+  try {
+    fs.mkdirSync(MEDIA_DIR, { recursive: true });
+    fs.mkdirSync(METADATA_DIR, { recursive: true });
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'EROFS' || code === 'EACCES') {
+      return;
+    }
+    throw err;
+  }
 }
 
 export function getDefaultStore(): PersistedStore {
@@ -39,7 +51,11 @@ export function readStore(): PersistedStore {
   ensureLocalDirectories();
   if (!fs.existsSync(STORE_PATH)) {
     const initial = getDefaultStore();
-    writeStore(initial);
+    try {
+      writeStore(initial);
+    } catch {
+      // Non-fatal on ephemeral/read-only serverless filesystems
+    }
     return initial;
   }
   try {
