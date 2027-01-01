@@ -742,167 +742,308 @@ async function resolveGraduatedPoolAddress(
   return null;
 }
 
-async function fetchClv3ManagerLogsChunked(
-  topics: ReadonlyArray<string | null>,
-  latest: bigint,
-  maxLookback: bigint = 250_000n,
-  chunkSize: bigint = SAFE_LOG_CHUNK_BLOCKS,
-): Promise<LogLike[]> {
-  const collected: LogLike[] = [];
-  const floor = latest > maxLookback ? latest - maxLookback : 0n;
-  let toBlock = latest;
-  while (toBlock > floor) {
-    const fromBlock = toBlock - chunkSize > floor ? toBlock - chunkSize : floor;
-    try {
-      const batch = await queuedRpcPost<LogLike[]>('eth_getLogs', [
-        {
-          address: AMMORA_GIWA_CLV3_POSITION_MANAGER,
-          topics,
-          fromBlock: `0x${fromBlock.toString(16)}`,
-          toBlock: `0x${toBlock.toString(16)}`,
-        },
-      ]);
-      if (Array.isArray(batch) && batch.length > 0) {
-        collected.push(...batch);
-      }
-    } catch {
-      // Retry in 10k-block sub-chunks if RPC rejects 50k ranges
-      if (toBlock - fromBlock > 10_000n) {
-        let subTo = toBlock;
-        while (subTo >= fromBlock) {
-          const subFrom = subTo - 10_000n > fromBlock ? subTo - 10_000n : fromBlock;
-          try {
-            const subBatch = await queuedRpcPost<LogLike[]>('eth_getLogs', [
-              {
-                address: AMMORA_GIWA_CLV3_POSITION_MANAGER,
-                topics,
-                fromBlock: `0x${subFrom.toString(16)}`,
-                toBlock: `0x${subTo.toString(16)}`,
-              },
-            ]);
-            if (Array.isArray(subBatch) && subBatch.length > 0) {
-              collected.push(...subBatch);
-            }
-          } catch {
-            // continue remaining sub-chunks
-          }
-          if (subFrom === 0n) break;
-          subTo = subFrom - 1n;
+const CLV3_POSITIONS_STORAGE_PREFIX = 'liberty:clv3-positions:v1:';
+const TOKEN_OF_OWNER_BY_INDEX_SELECTOR = '0x2f745c59'; // tokenOfOwnerByIndex(address,uint256)
+const POSITION_SCAN_CHUNK_BLOCKS = 25_000n;
+const POSITION_SCAN_MAX_LOOKBACK_BLOCKS = 250_000n;
+const POSITION_SCAN_PER_REQ_TIMEOUT_MS = 4_000;
+const POSITION_SCAN_TOTAL_DEADLINE_MS = 8_000;
+
+interface CachedPositionRef {
+  tokenId: string;
+  pool?: string;
+}
+
+function readCachedPositionRefs(userAddress: string): CachedPositionRef[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(`${CLV3_POSITIONS_STORAGE_PREFIX}${userAddress.toLowerCase()}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is CachedPositionRef =>
+        Boolean(item && typeof item === 'object' && typeof (item as CachedPositionRef).tokenId === 'string'),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedPositionRefs(userAddress: string, refs: CachedPositionRef[]) {
+  if (typeof window === 'undefined') return;
+  try {
+    const seen = new Set<string>();
+    const deduped: CachedPositionRef[] = [];
+    for (const r of refs) {
+      if (!r.tokenId || seen.has(r.tokenId)) continue;
+      seen.add(r.tokenId);
+      deduped.push(r);
+      if (deduped.length >= 30) break;
+    }
+    window.localStorage.setItem(
+      `${CLV3_POSITIONS_STORAGE_PREFIX}${userAddress.toLowerCase()}`,
+      JSON.stringify(deduped),
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(`${label} timeout`)), ms);
+    promise.then(
+      (val) => {
+        window.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+function extractMintedClv3TokenId(
+  logs: ReadonlyArray<LogLike> | undefined,
+  userAddress: string,
+): bigint | null {
+  if (!logs || logs.length === 0) return null;
+  const managerLower = AMMORA_GIWA_CLV3_POSITION_MANAGER.toLowerCase();
+  const userLower = userAddress.toLowerCase();
+  // Prefer PositionCreated(tokenId, pool, owner)
+  for (let i = logs.length - 1; i >= 0; i--) {
+    const log = logs[i];
+    if (!log?.address || log.address.toLowerCase() !== managerLower) continue;
+    const t0 = log.topics?.[0]?.toLowerCase();
+    if (t0 === CLV3_POSITION_CREATED_TOPIC) {
+      const tidTopic = log.topics?.[1];
+      if (tidTopic && /^0x[0-9a-fA-F]{1,64}$/.test(tidTopic)) {
+        try {
+          const tid = BigInt(tidTopic);
+          if (tid > 0n) return tid;
+        } catch {
+          // continue
         }
       }
     }
-    if (fromBlock === 0n) break;
-    toBlock = fromBlock - 1n;
   }
-  return collected;
+  // Fallback: ERC-721 Transfer(from, to=userAddress, tokenId)
+  for (let i = logs.length - 1; i >= 0; i--) {
+    const log = logs[i];
+    if (!log?.address || log.address.toLowerCase() !== managerLower) continue;
+    if (log.topics?.[0]?.toLowerCase() !== ERC721_TRANSFER_TOPIC) continue;
+    const toAddr = decodeTopicAddress(log.topics?.[2]);
+    if (!toAddr || toAddr.toLowerCase() !== userLower) continue;
+    const tidTopic = log.topics?.[3];
+    if (tidTopic && /^0x[0-9a-fA-F]{1,64}$/.test(tidTopic)) {
+      try {
+        const tid = BigInt(tidTopic);
+        if (tid > 0n) return tid;
+      } catch {
+        // continue
+      }
+    }
+  }
+  return null;
 }
 
 async function discoverOwnedClv3Positions(
   userAddress: `0x${string}`,
   targetPoolAddress?: string,
+  extraSeedTokenIds: ReadonlyArray<bigint> = [],
 ): Promise<OwnedClv3Position[]> {
-  try {
-    const latestHex = await queuedRpcPost<string>('eth_blockNumber', []);
-    if (!latestHex || !/^0x[0-9a-fA-F]+$/.test(latestHex)) return [];
-    const latest = BigInt(latestHex);
+  const deadlineAt = Date.now() + POSITION_SCAN_TOTAL_DEADLINE_MS;
+  const userLower = userAddress.toLowerCase();
+  const poolValid = Boolean(targetPoolAddress && /^0x[0-9a-fA-F]{40}$/.test(targetPoolAddress.trim()));
+  const poolClean = poolValid ? targetPoolAddress!.trim().toLowerCase() : '';
 
-    const userTopic = padTopicAddress(userAddress);
-    const poolValid = Boolean(targetPoolAddress && /^0x[0-9a-fA-F]{40}$/.test(targetPoolAddress.trim()));
-    const poolClean = poolValid ? targetPoolAddress!.trim().toLowerCase() : '';
+  const candidateIds: bigint[] = [];
+  const seenIds = new Set<string>();
+  const knownPoolMatches = new Set<string>();
 
-    // 1. Targeted PositionCreated(tokenId, pool, owner) logs for exact pool + wallet (fastest, smallest payload)
-    // 2. ERC-721 Transfer(from, to=owner, tokenId) logs to catch positions received via transfer
-    const [pcLogs, transferLogs] = await Promise.all([
-      poolValid
-        ? fetchClv3ManagerLogsChunked(
-            [CLV3_POSITION_CREATED_TOPIC, null, padTopicAddress(poolClean), userTopic],
-            latest,
-          )
-        : Promise.resolve([] as LogLike[]),
-      fetchClv3ManagerLogsChunked([ERC721_TRANSFER_TOPIC, null, userTopic], latest),
-    ]);
+  const pushCandidate = (tid: bigint, isPoolMatch = false) => {
+    if (tid <= 0n) return;
+    const key = tid.toString();
+    if (isPoolMatch) knownPoolMatches.add(key);
+    if (seenIds.has(key) || candidateIds.length >= 24) return;
+    seenIds.add(key);
+    candidateIds.push(tid);
+  };
 
-    const tokenIds: bigint[] = [];
-    const seen = new Set<string>();
-    const knownPoolMatches = new Set<string>();
-
-    const addTokenIdFromTopic = (tidTopic: string | undefined, isPoolMatch: boolean) => {
-      if (!tidTopic || !/^0x[0-9a-fA-F]{1,64}$/.test(tidTopic)) return;
-      try {
-        const tid = BigInt(tidTopic);
-        if (tid <= 0n) return;
-        const key = tid.toString();
-        if (isPoolMatch) knownPoolMatches.add(key);
-        if (seen.has(key) || tokenIds.length >= 24) return;
-        seen.add(key);
-        tokenIds.push(tid);
-      } catch {
-        // skip invalid topic
-      }
-    };
-
-    // Prioritize PositionCreated matches (newest first)
-    for (let i = pcLogs.length - 1; i >= 0; i--) {
-      addTokenIdFromTopic(pcLogs[i]?.topics?.[1], true);
+  // 0. Seed from caller-supplied IDs and localStorage cache (instant 0ms)
+  for (const tid of extraSeedTokenIds) pushCandidate(tid, false);
+  for (const ref of readCachedPositionRefs(userAddress)) {
+    try {
+      const tid = BigInt(ref.tokenId);
+      const match = Boolean(poolValid && ref.pool && ref.pool.toLowerCase() === poolClean);
+      pushCandidate(tid, match);
+    } catch {
+      // ignore invalid cached id
     }
-    for (let i = transferLogs.length - 1; i >= 0; i--) {
-      addTokenIdFromTopic(transferLogs[i]?.topics?.[3], false);
-    }
-
-    if (tokenIds.length === 0) return [];
-
-    const userLower = userAddress.toLowerCase();
-    const results = await Promise.allSettled(
-      tokenIds.map(async (tokenId): Promise<OwnedClv3Position | null> => {
-        const ownerHex = await ethCall(
-          AMMORA_GIWA_CLV3_POSITION_MANAGER,
-          encodeErc721OwnerOf(tokenId),
-          undefined,
-          false,
-        );
-        if (!ownerHex || ownerHex === '0x') return null;
-        const owner = decodeAddress(ownerHex).toLowerCase();
-        if (owner !== userLower) return null;
-
-        let liquidity = 0n;
-        let matchesPool = knownPoolMatches.has(tokenId.toString());
-
-        const [liqRes, posRes] = await Promise.allSettled([
-          ethCall(AMMORA_GIWA_CLV3_POSITION_MANAGER, encodeClv3TotalPositionLiquidity(tokenId), undefined, false),
-          !matchesPool && poolValid
-            ? ethCall(AMMORA_GIWA_CLV3_POSITION_MANAGER, encodeClv3GetPosition(tokenId), undefined, false)
-            : Promise.resolve('0x'),
-        ]);
-        if (liqRes.status === 'fulfilled' && liqRes.value && liqRes.value !== '0x') {
-          try {
-            liquidity = decodeUint256(liqRes.value);
-          } catch {
-            liquidity = 0n;
-          }
-        }
-        if (!matchesPool && poolValid && posRes.status === 'fulfilled' && posRes.value && posRes.value !== '0x') {
-          matchesPool = hexContainsAddress(posRes.value, poolClean);
-        }
-
-        return { tokenId, liquidity, matchesPool };
-      }),
-    );
-
-    const owned: OwnedClv3Position[] = [];
-    for (const res of results) {
-      if (res.status === 'fulfilled' && res.value) owned.push(res.value);
-    }
-
-    return owned.sort((a, b) => {
-      if (a.matchesPool !== b.matchesPool) return a.matchesPool ? -1 : 1;
-      const aActive = a.liquidity > 0n ? 1 : 0;
-      const bActive = b.liquidity > 0n ? 1 : 0;
-      if (aActive !== bActive) return bActive - aActive;
-      return b.tokenId > a.tokenId ? 1 : b.tokenId < a.tokenId ? -1 : 0;
-    });
-  } catch {
-    return [];
   }
+
+  // 1. Check balanceOf(owner) + optional ERC-721 Enumerable tokenOfOwnerByIndex(owner, i)
+  let expectedBalance: number | null = null;
+  try {
+    const balHex = await withTimeout(
+      ethCall(AMMORA_GIWA_CLV3_POSITION_MANAGER, encodeBalanceOf(userAddress), undefined, false),
+      POSITION_SCAN_PER_REQ_TIMEOUT_MS,
+      'balanceOf',
+    );
+    if (balHex && balHex !== '0x') {
+      const bal = decodeUint256(balHex);
+      if (bal === 0n) {
+        writeCachedPositionRefs(userAddress, []);
+        return [];
+      }
+      expectedBalance = Number(bal > 20n ? 20n : bal);
+      const userWord = userAddress.toLowerCase().replace(/^0x/, '').padStart(64, '0');
+      const enumCalls = Array.from({ length: expectedBalance }, (_, idx) => {
+        const idxWord = BigInt(idx).toString(16).padStart(64, '0');
+        const data = `${TOKEN_OF_OWNER_BY_INDEX_SELECTOR}${userWord}${idxWord}` as `0x${string}`;
+        return withTimeout(
+          ethCall(AMMORA_GIWA_CLV3_POSITION_MANAGER, data, undefined, false),
+          POSITION_SCAN_PER_REQ_TIMEOUT_MS,
+          'tokenOfOwnerByIndex',
+        );
+      });
+      const enumSettled = await Promise.allSettled(enumCalls);
+      for (const res of enumSettled) {
+        if (res.status !== 'fulfilled' || !res.value || res.value === '0x') continue;
+        try {
+          pushCandidate(decodeUint256(res.value), false);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } catch {
+    // Non-fatal: contract may not implement tokenOfOwnerByIndex; fall back to bounded log scan
+  }
+
+  // 2. Bounded newest-first Transfer log scan (strict 4s per-call timeout & 8s total deadline)
+  const needsLogScan =
+    Date.now() < deadlineAt && (expectedBalance === null || candidateIds.length < expectedBalance);
+  if (needsLogScan) {
+    try {
+      const latestHex = await withTimeout(
+        queuedRpcPost<string>('eth_blockNumber', []),
+        POSITION_SCAN_PER_REQ_TIMEOUT_MS,
+        'blockNumber',
+      );
+      if (latestHex && /^0x[0-9a-fA-F]+$/.test(latestHex)) {
+        const latest = BigInt(latestHex);
+        const userTopic = padTopicAddress(userAddress);
+        const floor = latest > POSITION_SCAN_MAX_LOOKBACK_BLOCKS ? latest - POSITION_SCAN_MAX_LOOKBACK_BLOCKS : 0n;
+        let toBlock = latest;
+        while (toBlock > floor && Date.now() < deadlineAt) {
+          const fromBlock = toBlock - POSITION_SCAN_CHUNK_BLOCKS > floor ? toBlock - POSITION_SCAN_CHUNK_BLOCKS : floor;
+          try {
+            const batch = await withTimeout(
+              queuedRpcPost<LogLike[]>('eth_getLogs', [
+                {
+                  address: AMMORA_GIWA_CLV3_POSITION_MANAGER,
+                  topics: [ERC721_TRANSFER_TOPIC, null, userTopic],
+                  fromBlock: `0x${fromBlock.toString(16)}`,
+                  toBlock: `0x${toBlock.toString(16)}`,
+                },
+              ]),
+              POSITION_SCAN_PER_REQ_TIMEOUT_MS,
+              'Transfer logs',
+            );
+            if (Array.isArray(batch)) {
+              for (let i = batch.length - 1; i >= 0; i--) {
+                const tidTopic = batch[i]?.topics?.[3];
+                if (!tidTopic || !/^0x[0-9a-fA-F]{1,64}$/.test(tidTopic)) continue;
+                try {
+                  pushCandidate(BigInt(tidTopic), false);
+                } catch {
+                  // skip
+                }
+              }
+            }
+          } catch {
+            // Skip slow/errored window and keep moving within the 8s deadline
+          }
+          if (expectedBalance !== null && candidateIds.length >= expectedBalance) break;
+          if (fromBlock === 0n) break;
+          toBlock = fromBlock - 1n;
+        }
+      }
+    } catch {
+      // Stop cleanly on timeout/error and verify any candidates already found
+    }
+  }
+
+  if (candidateIds.length === 0) return [];
+
+  // 3. Verify ownership, liquidity, and pool match in parallel (bounded timeouts)
+  const results = await Promise.allSettled(
+    candidateIds.map(async (tokenId): Promise<{ pos: OwnedClv3Position; pool?: string } | null> => {
+      const ownerHex = await withTimeout(
+        ethCall(AMMORA_GIWA_CLV3_POSITION_MANAGER, encodeErc721OwnerOf(tokenId), undefined, false),
+        POSITION_SCAN_PER_REQ_TIMEOUT_MS,
+        'ownerOf',
+      );
+      if (!ownerHex || ownerHex === '0x') return null;
+      const owner = decodeAddress(ownerHex).toLowerCase();
+      if (owner !== userLower) return null;
+
+      let liquidity = 0n;
+      let matchesPool = knownPoolMatches.has(tokenId.toString());
+      let resolvedPool: string | undefined = matchesPool ? poolClean : undefined;
+
+      const [liqRes, posRes] = await Promise.allSettled([
+        withTimeout(
+          ethCall(AMMORA_GIWA_CLV3_POSITION_MANAGER, encodeClv3TotalPositionLiquidity(tokenId), undefined, false),
+          POSITION_SCAN_PER_REQ_TIMEOUT_MS,
+          'totalPositionLiquidity',
+        ),
+        !matchesPool && poolValid
+          ? withTimeout(
+              ethCall(AMMORA_GIWA_CLV3_POSITION_MANAGER, encodeClv3GetPosition(tokenId), undefined, false),
+              POSITION_SCAN_PER_REQ_TIMEOUT_MS,
+              'getPosition',
+            )
+          : Promise.resolve('0x'),
+      ]);
+      if (liqRes.status === 'fulfilled' && liqRes.value && liqRes.value !== '0x') {
+        try {
+          liquidity = decodeUint256(liqRes.value);
+        } catch {
+          liquidity = 0n;
+        }
+      }
+      if (!matchesPool && poolValid && posRes.status === 'fulfilled' && posRes.value && posRes.value !== '0x') {
+        matchesPool = hexContainsAddress(posRes.value, poolClean);
+        if (matchesPool) resolvedPool = poolClean;
+      }
+
+      return { pos: { tokenId, liquidity, matchesPool }, pool: resolvedPool };
+    }),
+  );
+
+  const owned: OwnedClv3Position[] = [];
+  const cacheOut: CachedPositionRef[] = [];
+  for (const res of results) {
+    if (res.status === 'fulfilled' && res.value) {
+      owned.push(res.value.pos);
+      cacheOut.push({ tokenId: res.value.pos.tokenId.toString(), pool: res.value.pool });
+    }
+  }
+
+  writeCachedPositionRefs(userAddress, cacheOut);
+
+  return owned.sort((a, b) => {
+    if (a.matchesPool !== b.matchesPool) return a.matchesPool ? -1 : 1;
+    const aActive = a.liquidity > 0n ? 1 : 0;
+    const bActive = b.liquidity > 0n ? 1 : 0;
+    if (aActive !== bActive) return bActive - aActive;
+    return b.tokenId > a.tokenId ? 1 : b.tokenId < a.tokenId ? -1 : 0;
+  });
 }
 
 function LiquidityContent() {
@@ -1010,16 +1151,40 @@ function LiquidityContent() {
     [address, activePositionManager],
   );
 
-  const refreshOwnedPositions = useCallback(async () => {
+  const refreshOwnedPositions = useCallback(async (extraSeedIds: ReadonlyArray<bigint> = []) => {
     const reqId = ++positionsReqIdRef.current;
     if (!address || poolManagerKind !== 'clv3') {
       setOwnedClv3Positions([]);
       setLoadingOwnedPositions(false);
       return;
     }
+    // Optimistically display cached positions in 0ms while live verification runs
+    const cachedRefs = readCachedPositionRefs(address);
+    if (cachedRefs.length > 0 && poolAddress.trim()) {
+      const poolLower = poolAddress.trim().toLowerCase();
+      const quickList: OwnedClv3Position[] = [];
+      for (const ref of cachedRefs) {
+        try {
+          quickList.push({
+            tokenId: BigInt(ref.tokenId),
+            liquidity: 1n,
+            matchesPool: Boolean(ref.pool && ref.pool.toLowerCase() === poolLower),
+          });
+        } catch {
+          // ignore
+        }
+      }
+      if (quickList.length > 0) {
+        setOwnedClv3Positions((prev) => (prev.length > 0 ? prev : quickList));
+        const quickBest = quickList.find((p) => p.matchesPool);
+        if (quickBest) {
+          setPositionId((prev) => (prev.trim() ? prev : quickBest.tokenId.toString()));
+        }
+      }
+    }
     setLoadingOwnedPositions(true);
     try {
-      const list = await discoverOwnedClv3Positions(address, poolAddress);
+      const list = await discoverOwnedClv3Positions(address, poolAddress, extraSeedIds);
       if (reqId !== positionsReqIdRef.current) return;
       setOwnedClv3Positions(list);
       const best =
@@ -1788,6 +1953,21 @@ function LiquidityContent() {
       } else {
         setLiqStatusMsg('Liquidity added successfully!');
         setBaseAmountInput('');
+        if (poolManagerKind === 'clv3') {
+          const mintedId = extractMintedClv3TokenId(receipt.logs, address);
+          if (mintedId !== null) {
+            const mintedStr = mintedId.toString();
+            const poolLower = poolAddress.trim().toLowerCase();
+            setPositionId(mintedStr);
+            const existingRefs = readCachedPositionRefs(address);
+            writeCachedPositionRefs(address, [{ tokenId: mintedStr, pool: poolLower || undefined }, ...existingRefs]);
+            setOwnedClv3Positions((prev) => {
+              const filtered = prev.filter((p) => p.tokenId !== mintedId);
+              return [{ tokenId: mintedId, liquidity: 1n, matchesPool: Boolean(poolLower) }, ...filtered];
+            });
+            void refreshOwnedPositions([mintedId]);
+          }
+        }
         triggerPostTxRefresh(snapshot, managerAddr);
       }
     } catch (err) {
@@ -2905,12 +3085,17 @@ function LiquidityContent() {
                 <div className={poolManagerKind === 'clv3' ? 'grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_auto]' : ''}>
                   <button
                     type="button"
-                    disabled={liqBusy || !address || !isOnGiwaSepolia}
+                    disabled={liqBusy || !address || !isOnGiwaSepolia || (loadingOwnedPositions && !positionId.trim())}
                     onClick={() => void handleRemoveLiquidity()}
                     className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-accent-600 px-4 py-3 text-sm font-medium text-white transition hover:bg-accent-500 disabled:cursor-not-allowed disabled:bg-graphite-300"
                   >
-                    {liqBusy && <RefreshCw className="h-4 w-4 animate-spin" />}
-                    {liqStepLabel || `Remove ${removePct}% Liquidity`}
+                    {(liqBusy || (loadingOwnedPositions && !positionId.trim())) && (
+                      <RefreshCw className="h-4 w-4 animate-spin" />
+                    )}
+                    {liqStepLabel ||
+                      (loadingOwnedPositions && !positionId.trim()
+                        ? 'Searching your positions…'
+                        : `Remove ${removePct}% Liquidity`)}
                   </button>
                   {poolManagerKind === 'clv3' && (
                     <button
