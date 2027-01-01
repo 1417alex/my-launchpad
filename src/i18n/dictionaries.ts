@@ -5,6 +5,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
     nav: {
       discover: 'Discover',
       create: 'Create Token',
+      terminal: 'Terminal',
       swap: 'Swap',
       liquidity: 'Liquidity',
       staking: 'Staking',
@@ -216,6 +217,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
     nav: {
       discover: 'Обзор',
       create: 'Создать токен',
+      terminal: 'Терминал',
       swap: 'Обмен',
       liquidity: 'Ликвидность',
       staking: 'Стейкинг',
@@ -409,6 +411,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
     nav: {
       discover: '发现',
       create: '创建代币',
+      terminal: '交易终端',
       swap: '兑换',
       liquidity: '流动性',
       staking: '质押',
@@ -602,6 +605,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
     nav: {
       discover: '탐색',
       create: '토큰 생성',
+      terminal: '터미널',
       swap: '스왑',
       liquidity: '유동성',
       staking: '스테이킹',
@@ -795,6 +799,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
     nav: {
       discover: '発見',
       create: 'トークン作成',
+      terminal: 'ターミナル',
       swap: 'スワップ',
       liquidity: '流動性',
       staking: 'ステーキング',
@@ -988,6 +993,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
     nav: {
       discover: 'استكشاف',
       create: 'إنشاء رمز',
+      terminal: 'المحطة',
       swap: 'مبادلة',
       liquidity: 'السيولة',
       staking: 'التخزين',
@@ -1181,6 +1187,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
     nav: {
       discover: 'Explorar',
       create: 'Crear Token',
+      terminal: 'Terminal',
       swap: 'Intercambiar',
       liquidity: 'Liquidez',
       staking: 'Staking',
@@ -1374,6 +1381,7 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
     nav: {
       discover: 'Explorar',
       create: 'Criar Token',
+      terminal: 'Terminal',
       swap: 'Swap',
       liquidity: 'Liquidez',
       staking: 'Staking',

@@ -492,60 +492,55 @@ export default function TokenDetailPage() {
             </div>
           </section>
 
-          {/* Main 2-Column Trading Terminal Layout */}
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_400px] xl:grid-cols-[minmax(0,1fr)_460px]">
-            {/* Left Column: Interactive On-Chain Chart + Metrics Strip */}
-            <div className="space-y-4">
-              <TokenPriceChart
-                trades={history?.trades ?? []}
-                currentReserveWei={meta.quoteReserve}
-                migrationThresholdWei={meta.migrationQuoteThreshold}
-                loading={loadingHistory && !history}
-              />
+          {/* Pro Trading Terminal: Chart + Stats (left) & Recent Trades (right), Wide Buy/Sell Deck below */}
+          <div className="space-y-5">
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+              {/* Left (~66%): Interactive On-Chain Chart + 5 Stat Cards */}
+              <div className="min-w-0 space-y-4 lg:col-span-8">
+                <TokenPriceChart
+                  trades={history?.trades ?? []}
+                  currentReserveWei={meta.quoteReserve}
+                  migrationThresholdWei={meta.migrationQuoteThreshold}
+                  loading={loadingHistory && !history}
+                />
 
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-                <div className="rounded-xl border border-graphite-100 bg-surface p-3.5">
-                  <div className="text-[11px] text-graphite-500">{t.token.reserveLabel} (WETH)</div>
-                  <div dir="ltr" className="mt-1 font-mono text-sm font-semibold text-graphite-900">
-                    {formatWethReserve(meta.quoteReserve)}
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+                  <div className="rounded-xl border border-graphite-100 bg-surface p-3.5">
+                    <div className="text-[11px] text-graphite-500">{t.token.reserveLabel} (WETH)</div>
+                    <div dir="ltr" className="mt-1 font-mono text-sm font-semibold text-graphite-900">
+                      {formatWethReserve(meta.quoteReserve)}
+                    </div>
                   </div>
-                </div>
-                <div className="rounded-xl border border-graphite-100 bg-surface p-3.5">
-                  <div className="text-[11px] text-graphite-500">{t.token.graduationPct}</div>
-                  <div dir="ltr" className="mt-1 font-mono text-sm font-semibold text-emerald-500">
-                    {progressPct.toFixed(1)}%
+                  <div className="rounded-xl border border-graphite-100 bg-surface p-3.5">
+                    <div className="text-[11px] text-graphite-500">{t.token.graduationPct}</div>
+                    <div dir="ltr" className="mt-1 font-mono text-sm font-semibold text-emerald-500">
+                      {progressPct.toFixed(1)}%
+                    </div>
                   </div>
-                </div>
-                <div className="rounded-xl border border-graphite-100 bg-surface p-3.5">
-                  <div className="text-[11px] text-graphite-500">{t.token.tradesLabel}</div>
-                  <div dir="ltr" className="mt-1 font-mono text-sm font-semibold text-graphite-900">
-                    {history ? history.totalTrades : loadingHistory ? '…' : '0'}
+                  <div className="rounded-xl border border-graphite-100 bg-surface p-3.5">
+                    <div className="text-[11px] text-graphite-500">{t.token.tradesLabel}</div>
+                    <div dir="ltr" className="mt-1 font-mono text-sm font-semibold text-graphite-900">
+                      {history ? history.totalTrades : loadingHistory ? '…' : '0'}
+                    </div>
                   </div>
-                </div>
-                <div className="rounded-xl border border-graphite-100 bg-surface p-3.5">
-                  <div className="text-[11px] text-graphite-500">{t.token.volume1h}</div>
-                  <div dir="ltr" className="mt-1 font-mono text-sm font-semibold text-graphite-900">
-                    {history ? `${formatUnits(history.volume1h, 18, 4)} WETH` : loadingHistory ? '…' : '0 WETH'}
+                  <div className="rounded-xl border border-graphite-100 bg-surface p-3.5">
+                    <div className="text-[11px] text-graphite-500">{t.token.volume1h}</div>
+                    <div dir="ltr" className="mt-1 font-mono text-sm font-semibold text-graphite-900">
+                      {history ? `${formatUnits(history.volume1h, 18, 4)} WETH` : loadingHistory ? '…' : '0 WETH'}
+                    </div>
                   </div>
-                </div>
-                <div className="col-span-2 rounded-xl border border-graphite-100 bg-surface p-3.5 sm:col-span-1">
-                  <div className="text-[11px] text-graphite-500">{t.token.volume24h}</div>
-                  <div dir="ltr" className="mt-1 font-mono text-sm font-semibold text-graphite-900">
-                    {history ? `${formatUnits(history.volume24h, 18, 4)} WETH` : loadingHistory ? '…' : '0 WETH'}
+                  <div className="col-span-2 rounded-xl border border-graphite-100 bg-surface p-3.5 sm:col-span-1">
+                    <div className="text-[11px] text-graphite-500">{t.token.volume24h}</div>
+                    <div dir="ltr" className="mt-1 font-mono text-sm font-semibold text-graphite-900">
+                      {history ? `${formatUnits(history.volume24h, 18, 4)} WETH` : loadingHistory ? '…' : '0 WETH'}
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
 
-            {/* Right Column: Instant 1-Click Buy/Sell Panel + Live Trade Feed */}
-            <div className="space-y-4">
-              <CurveSwapPanel
-                key={meta.curveAddress.toLowerCase()}
-                initialCurveAddress={meta.curveAddress}
-                onSelectedCurveChange={handleSelectedCurveChange}
-              />
-
-              <section className="space-y-3 rounded-xl border border-graphite-100 bg-surface p-4">
+              {/* Right (~33%): Live Recent Trades (height-matched, scrollable) */}
+              <div className="min-w-0 lg:col-span-4">
+                <section className="flex h-full flex-col space-y-3 rounded-xl border border-graphite-100 bg-surface p-4 lg:max-h-[470px]">
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="text-sm font-semibold text-graphite-900">{t.token.recentTrades}</h2>
                   <span className="text-[10px] text-graphite-500">
@@ -598,7 +593,18 @@ export default function TokenDetailPage() {
                     ))}
                   </div>
                 )}
-              </section>
+                </section>
+              </div>
+            </div>
+
+            {/* Spacious Full-Width Buy / Sell Trading Deck */}
+            <div className="min-w-0">
+              <CurveSwapPanel
+                key={meta.curveAddress.toLowerCase()}
+                initialCurveAddress={meta.curveAddress}
+                onSelectedCurveChange={handleSelectedCurveChange}
+                variant="wide"
+              />
             </div>
           </div>
         </>

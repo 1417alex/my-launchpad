@@ -21,6 +21,7 @@ export interface TranslationDict {
   nav: {
     discover: string;
     create: string;
+    terminal: string;
     swap: string;
     liquidity: string;
     staking: string;

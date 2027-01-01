@@ -122,13 +122,16 @@ function pickDefaultCurveAddress(saved: Array<{ curveAddress: string; status?: n
 export function CurveSwapPanel({
   initialCurveAddress,
   size = 'compact',
+  variant = 'default',
   onSelectedCurveChange,
 }: {
   initialCurveAddress?: string;
   size?: 'compact' | 'comfortable';
+  variant?: 'default' | 'wide';
   onSelectedCurveChange?: (curveAddr: string) => void;
 }) {
-  const roomy = size === 'comfortable';
+  const roomy = size === 'comfortable' || variant === 'wide';
+  const isWide = variant === 'wide';
   const { address, isOnGiwaSepolia, connect, switchToGiwa } = useWallet();
   const { t, locale } = useI18n();
   const isRu = locale === 'ru';
@@ -1340,12 +1343,12 @@ export function CurveSwapPanel({
         )}
       </div>
 
-      <div className="grid grid-cols-2 rounded-lg bg-canvas p-1 font-medium">
+      <div className={`grid grid-cols-2 rounded-lg bg-canvas p-1 font-medium ${isWide ? 'gap-1.5 text-sm' : ''}`}>
         <button
           type="button"
           onClick={() => handleSwitchSide('buy')}
           className={`rounded-md py-1.5 transition ${
-            side === 'buy' ? 'bg-surface text-accent-600 shadow-sm' : 'text-graphite-500 hover:text-graphite-800'
+            side === 'buy' ? (isWide ? 'bg-emerald-600 text-white shadow-sm' : 'bg-surface text-accent-600 shadow-sm') : 'text-graphite-500 hover:text-graphite-800'
           }`}
         >
           {isRu ? `Купить (WETH → ${baseSymbol})` : `Buy (WETH → ${baseSymbol})`}
@@ -1354,7 +1357,7 @@ export function CurveSwapPanel({
           type="button"
           onClick={() => handleSwitchSide('sell')}
           className={`rounded-md py-1.5 transition ${
-            side === 'sell' ? 'bg-surface text-graphite-900 shadow-sm' : 'text-graphite-500 hover:text-graphite-800'
+            side === 'sell' ? (isWide ? 'bg-rose-600 text-white shadow-sm' : 'bg-surface text-graphite-900 shadow-sm') : 'text-graphite-500 hover:text-graphite-800'
           }`}
         >
           {isRu ? `Продать (${baseSymbol} → WETH)` : `Sell (${baseSymbol} → WETH)`}

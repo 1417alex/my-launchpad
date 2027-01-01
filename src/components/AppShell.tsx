@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   ArrowLeftRight,
+  Terminal,
   AtSign,
   Blocks,
   BookOpen,
@@ -42,6 +43,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const navItems = [
     { href: '/', label: t.nav.discover, icon: Compass },
     { href: '/create', label: t.nav.create, icon: PlusCircle },
+    { href: '/terminal', label: t.nav.terminal, icon: Terminal },
     { href: '/swap', label: t.nav.swap, icon: ArrowLeftRight },
     { href: '/liquidity', label: t.nav.liquidity, icon: Droplets },
     { href: '/staking', label: t.nav.staking, icon: Layers },

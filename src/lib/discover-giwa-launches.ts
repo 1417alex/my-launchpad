@@ -592,7 +592,7 @@ async function fetchServerCachedLaunches(
 } | null> {
   if (typeof window === 'undefined') return null;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), backfill ? 12_000 : 8_000);
+  const timer = setTimeout(() => controller.abort(), backfill ? 15_000 : 12_000);
   try {
     const endpoint = backfill
       ? `/api/launches?backfill=1${beforeBlock && beforeBlock > 0 ? `&before=${Math.floor(beforeBlock)}` : ''}`
@@ -742,17 +742,17 @@ async function runDiscoveryScan(
     return null;
   });
 
-  // Give /api/launches (Supabase) a 3.5s head start before firing browser RPC log scans
-  // so both warm AND cold-start Supabase responses paint cleanly with zero redundant browser RPC traffic.
+  // Give /api/launches (Supabase) a 10s head start before firing browser RPC log scans
+  // so both warm AND cold-start Supabase responses return the full catalog cleanly.
   await Promise.race([
-    serverPromise,
-    new Promise<void>((resolve) => setTimeout(resolve, 3_500)),
+    serverPromise.catch(() => null),
+    new Promise<void>((resolve) => setTimeout(resolve, 10_000)),
   ]);
   if (serverSucceeded || (!force && currentSnapshot.launches.length > 0)) {
     return mergeLaunches(currentSnapshot.launches, Array.from(discoveredMap.values()));
   }
 
-  // Fallback: start client discovery only when store is genuinely empty and /api/launches didn't respond within 3.5s
+  // Fallback: start client discovery only when store is genuinely empty and /api/launches didn't respond within 10s (serverPromise continues merging in background)
   const latestHex = await queuedRpcPost<string>('eth_blockNumber', [], rpcUrl).catch(() => null);
   if (!latestHex || !/^0x[0-9a-fA-F]+$/.test(latestHex)) {
     const serverRes = await serverPromise;
