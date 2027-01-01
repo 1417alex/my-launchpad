@@ -41,6 +41,14 @@ export function getSupabaseConfig(): { url: string; key: string } | null {
  * - New `sb_secret_...` / `sb_publishable_...` API keys (sent ONLY in `apikey`, never as Bearer JWT)
  * - Legacy `eyJ...` JWT keys (sent in both `apikey` and `Authorization: Bearer`)
  */
+function getKeyKind(key: string): 'sb_secret' | 'sb_publishable' | 'jwt' | 'other' | 'missing' {
+  if (!key) return 'missing';
+  if (key.startsWith('sb_secret_')) return 'sb_secret';
+  if (key.startsWith('sb_publishable_')) return 'sb_publishable';
+  if (key.startsWith('eyJ')) return 'jwt';
+  return 'other';
+}
+
 export function buildSupabaseHeaders(
   key: string,
   extra?: Record<string, string>,
@@ -191,7 +199,7 @@ export async function readLaunchesFromSupabaseServer(
       );
     }
     if (!res.ok) {
-      lastSupabaseError = `http-${res.status}`;
+      const keyKind = getKeyKind(cfg.key);
       const bodySnippet = await res
         .text()
         .then((t) =>
@@ -199,12 +207,11 @@ export async function readLaunchesFromSupabaseServer(
             .replace(cfg.key, '[REDACTED]')
             .replace(/[\r\n]+/g, ' ')
             .trim()
-            .slice(0, 120),
+            .slice(0, 100),
         )
         .catch(() => '');
-      console.error(
-        `[supabase-launches] readLaunches failed with HTTP ${res.status}${bodySnippet ? `: ${bodySnippet}` : ''}`,
-      );
+      lastSupabaseError = `http-${res.status} [${keyKind}]${bodySnippet ? `: ${bodySnippet}` : ''}`;
+      console.error(`[supabase-launches] readLaunches failed: ${lastSupabaseError}`);
       return [];
     }
     const json = (await res.json()) as unknown;
@@ -261,6 +268,7 @@ export async function upsertLaunchesToSupabase(
         cache: 'no-store',
       });
       if (!res.ok) {
+        const keyKind = getKeyKind(cfg.key);
         const bodySnippet = await res
           .text()
           .then((t) =>
@@ -268,13 +276,11 @@ export async function upsertLaunchesToSupabase(
               .replace(cfg.key, '[REDACTED]')
               .replace(/[\r\n]+/g, ' ')
               .trim()
-              .slice(0, 120),
+              .slice(0, 100),
           )
           .catch(() => '');
-        lastSupabaseWriteError = `http-${res.status}`;
-        console.error(
-          `[supabase-launches] upsert batch failed with HTTP ${res.status}${bodySnippet ? `: ${bodySnippet}` : ''}`,
-        );
+        lastSupabaseWriteError = `http-${res.status} [${keyKind}]${bodySnippet ? `: ${bodySnippet}` : ''}`;
+        console.error(`[supabase-launches] upsert batch failed: ${lastSupabaseWriteError}`);
       } else {
         lastSupabaseWriteError = null;
       }
