@@ -39,7 +39,7 @@ const BACKFILL_SLICE_BLOCKS = 120_000n;
 const PRIMARY_CHUNK = 50_000n;
 const MID_FALLBACK_CHUNK = 10_000n;
 const MIN_FALLBACK_CHUNK = 2_500n;
-const MAX_OTHER_CURVES = 100;
+const MAX_OTHER_CURVES = 500;
 const MIN_EXPECTED_CURVES_FOR_INCREMENTAL = 60;
 const VERIFY_CONCURRENCY = 10;
 const RPC_TIMEOUT_MS = 4_500;
@@ -759,7 +759,7 @@ export async function GET(request: Request) {
     const data = await inFlightRefresh;
     if (data.launches.length === 0 && cachedPayload && cachedPayload.launches.length > 0) {
       return NextResponse.json(
-        { ...sanitizePayload(cachedPayload), stale: true },
+        { ...sanitizePayload(cachedPayload), source: 'cache', stale: true },
         {
           status: 200,
           headers: {
@@ -783,8 +783,8 @@ export async function GET(request: Request) {
     );
   } catch {
     const fallback: CachedResponse & { stale: true } = cachedPayload
-      ? { ...sanitizePayload(cachedPayload), stale: true }
-      : { fetchedAt: Date.now(), launches: [], libertyCount: 0, stale: true };
+      ? { ...sanitizePayload(cachedPayload), source: 'cache', stale: true }
+      : { fetchedAt: Date.now(), launches: [], libertyCount: 0, source: 'scan', stale: true };
     return NextResponse.json(fallback, {
       status: 200,
       headers: {
