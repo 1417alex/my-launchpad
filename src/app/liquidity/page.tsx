@@ -2461,10 +2461,9 @@ function LiquidityContent() {
                         }`}
                       />
                       {resolvingPool && (
-                        <Loader2
-                          aria-hidden="true"
-                          className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-accent-500"
-                        />
+                        <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center">
+                          <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin text-accent-500" />
+                        </span>
                       )}
                     </div>
                     {resolvingPool ? (
