@@ -838,7 +838,7 @@ async function discoverOwnedClv3Positions(
 function LiquidityContent() {
   const searchParams = useSearchParams();
   const initialCurve = searchParams.get('curve')?.trim() || '';
-  const { address, isOnGiwaSepolia, connect, switchToGiwa } = useWallet();
+  const { address, isOnGiwaSepolia, connect, switchToGiwa, refreshBalance } = useWallet();
 
   // --- Curve Graduation state ---
   const [savedCurves, setSavedCurves] = useState<SavedCurveEntry[]>([]);
@@ -852,6 +852,7 @@ function LiquidityContent() {
   const resolveReqIdRef = useRef<number>(0);
   const curveReqIdRef = useRef<number>(0);
   const pairReqIdRef = useRef<number>(0);
+  const balanceRetryTimerRef = useRef<number | null>(null);
 
   const [curveInput, setCurveInput] = useState(initialCurve);
   const [snapshot, setSnapshot] = useState<CurveStatusSnapshot | null>(null);
@@ -905,7 +906,11 @@ function LiquidityContent() {
   const [liqTxHash, setLiqTxHash] = useState<`0x${string}` | null>(null);
 
   const refreshPairState = useCallback(
-    async (snap: CurveStatusSnapshot | null, managerAddr: `0x${string}` = activePositionManager) => {
+    async (
+      snap: CurveStatusSnapshot | null,
+      managerAddr: `0x${string}` = activePositionManager,
+      preferPublicRpc = true,
+    ) => {
       const reqId = ++pairReqIdRef.current;
       if (!address || !snap) {
         setBaseBalanceRaw(null);
@@ -916,10 +921,10 @@ function LiquidityContent() {
       }
       try {
         const [bBalHex, wBalHex, bAllowHex, wAllowHex] = await Promise.all([
-          ethCall(snap.baseToken, encodeBalanceOf(address), undefined, true),
-          ethCall(GIWA_WETH_ADDRESS, encodeBalanceOf(address), undefined, true),
-          ethCall(snap.baseToken, encodeAllowance(address, managerAddr), undefined, true),
-          ethCall(GIWA_WETH_ADDRESS, encodeAllowance(address, managerAddr), undefined, true),
+          ethCall(snap.baseToken, encodeBalanceOf(address), undefined, preferPublicRpc),
+          ethCall(GIWA_WETH_ADDRESS, encodeBalanceOf(address), undefined, preferPublicRpc),
+          ethCall(snap.baseToken, encodeAllowance(address, managerAddr), undefined, preferPublicRpc),
+          ethCall(GIWA_WETH_ADDRESS, encodeAllowance(address, managerAddr), undefined, preferPublicRpc),
         ]);
         if (reqId !== pairReqIdRef.current) return;
         setBaseBalanceRaw(decodeUint256(bBalHex));
@@ -932,6 +937,33 @@ function LiquidityContent() {
     },
     [address, activePositionManager],
   );
+
+  // Immediately refresh wallet + pair balances (preferring wallet RPC) and re-poll ~2s later to beat RPC lag
+  const triggerPostTxRefresh = useCallback(
+    (snap: CurveStatusSnapshot | null, managerAddr: `0x${string}` = activePositionManager) => {
+      void refreshPairState(snap, managerAddr, false);
+      void refreshBalance();
+      if (poolManagerKind === 'clv3') void refreshOwnedPositions();
+      if (balanceRetryTimerRef.current !== null) {
+        window.clearTimeout(balanceRetryTimerRef.current);
+      }
+      balanceRetryTimerRef.current = window.setTimeout(() => {
+        balanceRetryTimerRef.current = null;
+        void refreshPairState(snap, managerAddr, false);
+        void refreshBalance();
+        if (poolManagerKind === 'clv3') void refreshOwnedPositions();
+      }, 2000);
+    },
+    [activePositionManager, poolManagerKind, refreshBalance, refreshOwnedPositions, refreshPairState],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (balanceRetryTimerRef.current !== null) {
+        window.clearTimeout(balanceRetryTimerRef.current);
+      }
+    };
+  }, []);
 
   const refreshOwnedPositions = useCallback(async () => {
     if (!address || poolManagerKind !== 'clv3') {
@@ -1383,6 +1415,7 @@ function LiquidityContent() {
         });
         void loadCurveStatus(curveAddr);
         void runDiscovery(true);
+        void refreshBalance();
       }
     } catch (err) {
       setErrorMsg(friendlyRpcError(err, 'Graduation failed.'));
@@ -1679,8 +1712,8 @@ function LiquidityContent() {
         setLiqErrorMsg('Liquidity deposit reverted on-chain.');
       } else {
         setLiqStatusMsg('Liquidity added successfully!');
-        void refreshPairState(snapshot, managerAddr);
-        if (poolManagerKind === 'clv3') void refreshOwnedPositions();
+        setBaseAmountInput('');
+        triggerPostTxRefresh(snapshot, managerAddr);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
@@ -1798,8 +1831,7 @@ function LiquidityContent() {
         setLiqErrorMsg('Remove liquidity transaction reverted on-chain.');
       } else {
         setLiqStatusMsg('Liquidity removed to your wallet!');
-        void refreshPairState(snapshot, managerAddr);
-        if (poolManagerKind === 'clv3') void refreshOwnedPositions();
+        triggerPostTxRefresh(snapshot, managerAddr);
       }
     } catch (err) {
       setLiqErrorMsg(friendlyRpcError(err, 'Failed to remove liquidity.'));
@@ -1864,7 +1896,7 @@ function LiquidityContent() {
         setLiqErrorMsg('Claim fees transaction reverted on-chain.');
       } else {
         setLiqStatusMsg('Fees claimed to your wallet!');
-        void refreshPairState(snapshot, AMMORA_GIWA_CLV3_POSITION_MANAGER);
+        triggerPostTxRefresh(snapshot, AMMORA_GIWA_CLV3_POSITION_MANAGER);
       }
     } catch (err) {
       setLiqErrorMsg(friendlyRpcError(err, 'Failed to claim fees.'));
@@ -1920,7 +1952,7 @@ function LiquidityContent() {
         setLiqStatusMsg(
           `Approved ${manualApproveAmount} tokens for ${poolManagerKind === 'clv3' ? 'CL-V3' : 'ALMM'} PositionManager.`,
         );
-        void refreshPairState(snapshot, activePositionManager);
+        triggerPostTxRefresh(snapshot, activePositionManager);
       }
     } catch (err) {
       setLiqErrorMsg(friendlyRpcError(err, 'Approval failed.'));
