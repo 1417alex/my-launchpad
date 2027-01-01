@@ -1262,6 +1262,7 @@ async function discoverOwnedClv3Positions(
 function LiquidityContent() {
   const searchParams = useSearchParams();
   const initialCurve = searchParams.get('curve')?.trim() || '';
+  const { t } = useI18n();
   const { address, isOnGiwaSepolia, connect, switchToGiwa, refreshBalance } = useWallet();
 
   // --- Curve Graduation state ---
@@ -2204,7 +2205,7 @@ function LiquidityContent() {
         setLiqErrorMsg('Liquidity deposit reverted on-chain.');
       } else {
         setLiqErrorMsg(null);
-        setLiqStatusMsg('Liquidity added successfully!');
+        setLiqStatusMsg(t.liquidity.liquidityAddedSuccess);
         setBaseAmountInput('');
         if (poolManagerKind === 'clv3') {
           const mintedId = extractMintedClv3TokenId(receipt.logs, address);
@@ -2247,7 +2248,7 @@ function LiquidityContent() {
     }
 
     setLiqBusy(true);
-    setLiqStepLabel('Removing Liquidity...');
+    setLiqStepLabel(t.liquidity.removingLiquidity);
     try {
       const id = BigInt(positionId.trim() || '0');
       if (id <= 0n) {
@@ -2372,7 +2373,7 @@ function LiquidityContent() {
             setOwnedClv3Positions((prev) => prev.filter((p) => p.tokenId.toString() !== closedStr));
             const nextBest = remaining.find((p) => p.matchesPool && p.liquidity > 0n && !p.isLockedGraduation);
             setPositionId(nextBest ? nextBest.tokenId.toString() : '');
-            throw new Error(`Position #${closedStr} is already closed — removed from list.`);
+            throw new Error(t.liquidity.positionAlreadyClosed.replace('{id}', closedStr));
           }
           // Not burnt and liq > 0n: read getPosition to verify pool match for diagnostics
           const selectedPoolClean = poolAddress.trim().toLowerCase();
@@ -2398,9 +2399,7 @@ function LiquidityContent() {
             setOwnedClv3Positions((prev) =>
               prev.map((p) => (p.tokenId.toString() === lockedStr ? { ...p, isLockedGraduation: true } : p)),
             );
-            throw new Error(
-              `Initial graduation liquidity from AmmoraV4GraduationAdapter is locked by the contract.${diagSuffix}`,
-            );
+            throw new Error(`${t.liquidity.graduationLockedNotice}${diagSuffix}`);
           }
         }
         const reason = extractDetailedRevertInfo(simErr);
@@ -2433,7 +2432,7 @@ function LiquidityContent() {
         setLiqErrorMsg('Remove liquidity transaction reverted on-chain.');
       } else {
         setLiqErrorMsg(null);
-        setLiqStatusMsg('Liquidity removed to your wallet!');
+        setLiqStatusMsg(t.liquidity.liquidityRemovedSuccess);
         if (poolManagerKind === 'clv3' && removePct === 100) {
           const closedStr = id.toString();
           recentlyClosedPositionIdsRef.current.set(closedStr, Date.now() + 15_000);
@@ -2508,7 +2507,7 @@ function LiquidityContent() {
         setLiqErrorMsg('Claim fees transaction reverted on-chain.');
       } else {
         setLiqErrorMsg(null);
-        setLiqStatusMsg('Fees claimed to your wallet!');
+        setLiqStatusMsg(t.liquidity.feesClaimedSuccess);
         triggerPostTxRefresh(snapshot, AMMORA_GIWA_CLV3_POSITION_MANAGER);
       }
     } catch (err) {
@@ -2594,7 +2593,7 @@ function LiquidityContent() {
   const activeCurveHref = curveInput.trim() ? `/swap?curve=${curveInput.trim()}` : '/swap';
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6 overflow-x-hidden">
       {/* CARD 1 — Token Graduation (Curve → Pool) */}
       <section className="space-y-5 rounded-xl border border-graphite-100 bg-surface p-5 lg:p-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -2625,7 +2624,7 @@ function LiquidityContent() {
                   : 'text-graphite-700 hover:bg-surface hover:text-graphite-900'
               }`}
             >
-              Ready Pools ({readyPools.length})
+              {t.liquidity.readyPools} ({readyPools.length})
             </button>
             <button
               type="button"
@@ -2636,7 +2635,7 @@ function LiquidityContent() {
                   : 'text-graphite-700 hover:bg-surface hover:text-graphite-900'
               }`}
             >
-              Upcoming Curves ({upcomingCurves.length})
+              {t.liquidity.upcomingCurves} ({upcomingCurves.length})
             </button>
           </div>
 
@@ -2681,7 +2680,7 @@ function LiquidityContent() {
                   }`}
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${refreshBusy ? 'animate-spin' : ''}`} />
-                  {resolvingPool && !busy ? 'Searching pool…' : 'Refresh'}
+                  {resolvingPool && !busy ? t.liquidity.searchingPool : 'Refresh'}
                 </button>
               </div>
             </div>
@@ -2689,7 +2688,7 @@ function LiquidityContent() {
             <div className="flex flex-wrap items-end gap-2.5">
               <label className="min-w-[220px] flex-1 space-y-1.5">
                 <span className="text-xs font-medium text-graphite-700">
-                  {poolFilterTab === 'ready' ? 'Select Ready Pool' : 'Select Upcoming Curve'}
+                  {poolFilterTab === 'ready' ? t.liquidity.selectReadyPool : t.liquidity.selectCurve}
                 </span>
                 <select
                   value={
@@ -2745,7 +2744,7 @@ function LiquidityContent() {
                 }`}
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${refreshBusy ? 'animate-spin' : ''}`} />
-                {resolvingPool && !busy ? 'Searching pool…' : 'Refresh'}
+                {resolvingPool && !busy ? t.liquidity.searchingPool : 'Refresh'}
               </button>
             </div>
           )}
@@ -2756,7 +2755,7 @@ function LiquidityContent() {
             className="inline-flex items-center gap-1 text-xs text-graphite-500 hover:text-accent-600"
           >
             {showManualCurve ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-            Paste curve address
+            {t.liquidity.pasteCurveAddress}
           </button>
 
           {showManualCurve && (
@@ -2863,7 +2862,7 @@ function LiquidityContent() {
               {snapshot.status === 3 && (
                 <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-emerald-700">
                   <CheckCircle2 className="h-4 w-4" />
-                  Pool is live on {poolManagerKind === 'clv3' ? 'CL-V3' : 'ALMM'} — ready for liquidity.
+                  {t.liquidity.poolLiveReady}
                 </div>
               )}
             </div>
@@ -2880,7 +2879,7 @@ function LiquidityContent() {
                 ) : (
                   <ChevronRight className="h-3.5 w-3.5" />
                 )}
-                Contract details
+                {t.liquidity.contractDetails}
               </button>
 
               {showContractDetails && (
@@ -2950,10 +2949,10 @@ function LiquidityContent() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-graphite-900 lg:text-lg">
-              Add / Remove Liquidity
+              {t.liquidity.cardTitle}
             </h2>
             <p className="mt-0.5 text-xs text-graphite-500 sm:text-sm">
-              Supply or withdraw tokens for graduated {poolManagerKind === 'clv3' ? 'CL-V3' : 'ALMM'} pools with automatic 1-click approvals.
+              {t.liquidity.cardSubtitle}
             </p>
           </div>
           {isGraduated && (
@@ -3021,7 +3020,7 @@ function LiquidityContent() {
                   liqTab === 'add' ? 'bg-surface text-accent-600 shadow-sm' : 'text-graphite-500 hover:text-graphite-900'
                 }`}
               >
-                Add Liquidity
+                {t.liquidity.addTab}
               </button>
               <button
                 type="button"
@@ -3034,7 +3033,7 @@ function LiquidityContent() {
                   liqTab === 'remove' ? 'bg-surface text-accent-600 shadow-sm' : 'text-graphite-500 hover:text-graphite-900'
                 }`}
               >
-                Remove Liquidity
+                {t.liquidity.removeTab}
               </button>
             </div>
 
@@ -3070,7 +3069,7 @@ function LiquidityContent() {
                         : 'border-graphite-100 bg-canvas text-graphite-700 hover:border-accent-600'
                     }`}
                   >
-                    Create New Position
+                    {t.liquidity.createNewPosition}
                   </button>
                   <button
                     type="button"
@@ -3081,13 +3080,13 @@ function LiquidityContent() {
                         : 'border-graphite-100 bg-canvas text-graphite-700 hover:border-accent-600'
                     }`}
                   >
-                    Add to Existing Position
+                    {t.liquidity.addToExistingPosition}
                   </button>
                 </div>
 
                 {addMode === 'create' ? (
                   <label className="block space-y-2">
-                    <span className="text-xs font-medium text-graphite-700">Graduated Pool Address</span>
+                    <span className="text-xs font-medium text-graphite-700">{t.liquidity.graduatedPoolAddress}</span>
                     <div className="relative">
                       <input
                         type="text"
@@ -3096,7 +3095,7 @@ function LiquidityContent() {
                         onChange={(e) => setPoolAddress(e.target.value)}
                         placeholder={
                           resolvingPool
-                            ? 'Searching pool contract…'
+                            ? t.liquidity.searchingPoolContract
                             : `0x... ${poolManagerKind === 'clv3' ? 'CL-V3' : 'ALMM'} pool address`
                         }
                         className={`w-full rounded-lg border bg-canvas px-3 py-2.5 font-mono text-xs sm:text-sm text-graphite-900 transition ${
@@ -3117,7 +3116,7 @@ function LiquidityContent() {
                         className="flex items-center gap-2.5 rounded-lg border border-accent-500/30 bg-accent-50 px-3.5 py-2.5 text-sm font-medium text-accent-600"
                       >
                         <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
-                        <span>Searching pool contract…</span>
+                        <span>{t.liquidity.searchingPoolContract}</span>
                       </div>
                     ) : poolResolveNote ? (
                       <p
@@ -3129,14 +3128,18 @@ function LiquidityContent() {
                               : 'text-graphite-500'
                         }`}
                       >
-                        {poolResolveNote}
+                        {poolResolveNote.startsWith('Auto-resolved')
+                          ? t.liquidity.poolFoundAuto
+                          : poolResolveNote.startsWith('Auto-resolving')
+                            ? t.liquidity.searchingPoolContract
+                            : poolResolveNote}
                       </p>
                     ) : null}
                   </label>
                 ) : (
                   <div className="space-y-2">
                     <label className="block space-y-1.5">
-                      <span className="text-xs font-medium text-graphite-700">Position ID</span>
+                      <span className="text-xs font-medium text-graphite-700">{t.liquidity.positionId}</span>
                       <input
                         type="number"
                         min="1"
@@ -3193,7 +3196,7 @@ function LiquidityContent() {
                   <div className="space-y-2 rounded-xl border border-graphite-100 bg-canvas p-4">
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <span className="font-semibold text-graphite-900">
-                        Token Amount ({snapshot?.baseSymbol || 'TOKEN'})
+                        {t.liquidity.tokenAmount} ({snapshot?.baseSymbol || 'TOKEN'})
                       </span>
                       <span dir="ltr" className="font-mono text-[11px] text-graphite-500">
                         Balance:{' '}
@@ -3218,7 +3221,7 @@ function LiquidityContent() {
                           onClick={() => applyPairPreset('base', pct)}
                           className="rounded border border-graphite-100 bg-surface px-2 py-0.5 text-[11px] font-medium text-graphite-700 hover:border-accent-600 hover:text-accent-600"
                         >
-                          {pct === 100 ? 'Max' : `${pct}%`}
+                          {pct === 100 ? t.liquidity.max : `${pct}%`}
                         </button>
                       ))}
                     </div>
@@ -3226,9 +3229,9 @@ function LiquidityContent() {
 
                   <div className="space-y-2 rounded-xl border border-graphite-100 bg-canvas p-4">
                     <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-semibold text-graphite-900">WETH Amount</span>
+                      <span className="font-semibold text-graphite-900">{t.liquidity.wethAmount}</span>
                       <span dir="ltr" className="font-mono text-[11px] text-graphite-500">
-                        Balance: {wethBalanceRaw !== null ? formatUnits(wethBalanceRaw, 18, 5) : '—'}
+                        {t.liquidity.balance}: {wethBalanceRaw !== null ? formatUnits(wethBalanceRaw, 18, 5) : '—'}
                       </span>
                     </div>
                     <input
@@ -3247,7 +3250,7 @@ function LiquidityContent() {
                           onClick={() => applyPairPreset('weth', pct)}
                           className="rounded border border-graphite-100 bg-surface px-2 py-0.5 text-[11px] font-medium text-graphite-700 hover:border-accent-600 hover:text-accent-600"
                         >
-                          {pct === 100 ? 'Max' : `${pct}%`}
+                          {pct === 100 ? t.liquidity.max : `${pct}%`}
                         </button>
                       ))}
                     </div>
@@ -3300,8 +3303,8 @@ function LiquidityContent() {
                     {liqStepLabel
                       ? liqStepLabel
                       : approvalsNeededCount > 0
-                        ? 'Approve & Add Liquidity'
-                        : 'Add Liquidity'}
+                        ? t.liquidity.approveAndAddLiquidity
+                        : t.liquidity.addLiquidityBtn}
                   </button>
                   {approvalsNeededCount > 0 && !liqBusy && (
                     <p className="text-center text-[11px] text-graphite-500">
@@ -3316,7 +3319,7 @@ function LiquidityContent() {
                 {poolManagerKind === 'clv3' && address ? (
                   <div className="space-y-3">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-graphite-700">Your Positions</span>
+                      <span className="text-xs font-medium text-graphite-700">{t.liquidity.yourPositions}</span>
                       <button
                         type="button"
                         disabled={loadingOwnedPositions}
@@ -3324,7 +3327,7 @@ function LiquidityContent() {
                         className="inline-flex items-center gap-1 rounded-md border border-graphite-100 bg-canvas px-2.5 py-1 text-[11px] font-medium text-graphite-700 transition hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
                       >
                         <RefreshCw className={`h-3 w-3 ${loadingOwnedPositions ? 'animate-spin' : ''}`} />
-                        Refresh
+                        {t.liquidity.refresh}
                       </button>
                     </div>
 
@@ -3339,7 +3342,7 @@ function LiquidityContent() {
                               key={pos.tokenId.toString()}
                               type="button"
                               onClick={() => setPositionId(pos.tokenId.toString())}
-                              className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 font-mono text-xs font-medium transition ${
+                              className={`inline-flex min-h-[40px] max-w-full flex-wrap items-center gap-2 rounded-lg border px-3 py-2 font-mono text-xs font-medium transition ${
                                 selected
                                   ? isLocked
                                     ? 'border-amber-400/70 bg-amber-50/60 text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/30 dark:text-amber-300'
@@ -3364,14 +3367,14 @@ function LiquidityContent() {
                                 }`}
                               >
                                 {isLocked
-                                  ? 'Graduation LP (Locked)'
+                                  ? t.liquidity.graduationLpLocked
                                   : pos.matchesPool
                                     ? isActive
-                                      ? 'Active'
-                                      : 'Closed'
+                                      ? t.liquidity.active
+                                      : t.liquidity.closed
                                     : isActive
-                                      ? 'Other pool'
-                                      : 'Closed'}
+                                      ? t.liquidity.otherPool
+                                      : t.liquidity.closed}
                               </span>
                             </button>
                           );
@@ -3383,11 +3386,11 @@ function LiquidityContent() {
                         className="flex items-center gap-2.5 rounded-lg border border-accent-500/30 bg-accent-50 px-3.5 py-2.5 text-sm font-medium text-accent-600"
                       >
                         <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
-                        <span>Searching your positions…</span>
+                        <span>{t.liquidity.searchingPositions}</span>
                       </div>
                     ) : (
                       <div className="rounded-lg border border-graphite-100 bg-canvas px-3.5 py-3 text-xs text-graphite-500">
-                        <div>No active positions found for this pool.</div>
+                        <div>{t.liquidity.noActivePositions}</div>
                         {positionsDiag && (
                           <div className="mt-1 font-mono text-[10px] text-graphite-400">{positionsDiag}</div>
                         )}
@@ -3398,7 +3401,7 @@ function LiquidityContent() {
                       (p) => p.tokenId.toString() === positionId.trim() && p.isLockedGraduation,
                     ) && (
                       <p className="rounded-lg border border-amber-300/40 bg-amber-50/40 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-950/20 dark:text-amber-300">
-                        Initial graduation liquidity from AmmoraV4GraduationAdapter is locked by the contract.
+                        {t.liquidity.graduationLockedNotice}
                       </p>
                     )}
 
@@ -3412,7 +3415,7 @@ function LiquidityContent() {
                       ) : (
                         <ChevronRight className="h-3.5 w-3.5" />
                       )}
-                      Enter Position ID manually
+                      {t.liquidity.enterPositionIdManually}
                     </button>
 
                     {showManualPositionId && (
@@ -3428,7 +3431,7 @@ function LiquidityContent() {
                   </div>
                 ) : (
                   <label className="block space-y-1.5">
-                    <span className="text-xs font-medium text-graphite-700">Position ID</span>
+                    <span className="text-xs font-medium text-graphite-700">{t.liquidity.positionId}</span>
                     <input
                       type="number"
                       min="1"
@@ -3441,7 +3444,7 @@ function LiquidityContent() {
                 )}
 
                 <div className="space-y-2">
-                  <span className="text-xs font-medium text-graphite-700">Percent to remove</span>
+                  <span className="text-xs font-medium text-graphite-700">{t.liquidity.percentToRemove}</span>
                   <div className="flex flex-wrap gap-2">
                     {([25, 50, 100] as const).map((pct) => (
                       <button
@@ -3480,8 +3483,8 @@ function LiquidityContent() {
                     )}
                     {liqStepLabel ||
                       (loadingOwnedPositions && !positionId.trim()
-                        ? 'Searching your positions…'
-                        : `Remove ${removePct}% Liquidity`)}
+                        ? t.liquidity.searchingPositions
+                        : t.liquidity.removePctLiquidity.replace('{pct}', String(removePct)))}
                   </button>
                   {poolManagerKind === 'clv3' && (
                     <button
@@ -3490,7 +3493,7 @@ function LiquidityContent() {
                       onClick={() => void handleClaimFees()}
                       className="inline-flex items-center justify-center gap-2 rounded-lg border border-graphite-100 bg-canvas px-4 py-3 text-sm font-medium text-graphite-900 transition hover:border-accent-600 hover:text-accent-600 disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      Claim Fees
+                      {t.liquidity.claimFees}
                     </button>
                   )}
                 </div>
@@ -3505,13 +3508,13 @@ function LiquidityContent() {
                 className="inline-flex items-center gap-1.5 text-xs font-medium text-graphite-500 hover:text-accent-600"
               >
                 {showAdvanced ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                Advanced Settings
+                {t.liquidity.advancedSettings}
               </button>
 
               {showAdvanced && (
                 <div className="mt-3 space-y-4 rounded-xl border border-graphite-100 bg-canvas p-4 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-graphite-700">Position Manager</span>
+                    <span className="text-[11px] font-medium text-graphite-700">{t.liquidity.positionManager}</span>
                     <div className="inline-flex rounded-lg border border-graphite-100 bg-surface p-0.5">
                       {(['clv3', 'almm'] as const).map((kind) => (
                         <button
@@ -3533,7 +3536,7 @@ function LiquidityContent() {
                   {poolManagerKind === 'clv3' ? (
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <label className="space-y-1">
-                        <span className="text-[11px] text-graphite-500">Min Liquidity (CL-V3)</span>
+                        <span className="text-[11px] text-graphite-500">{t.liquidity.minLiquidity} (CL-V3)</span>
                         <input
                           type="text"
                           value={minLiquidityInput}
@@ -3587,7 +3590,7 @@ function LiquidityContent() {
 
                   <div className="space-y-2 border-t border-graphite-100 pt-3">
                     <div className="text-[11px] font-medium text-graphite-700">
-                      Manual Token Approval (Optional — only for Add Liquidity, not needed for Remove Liquidity) ({poolManagerKind === 'clv3' ? 'CL-V3' : 'ALMM'}{' '}
+                      {t.liquidity.manualTokenApproval} ({poolManagerKind === 'clv3' ? 'CL-V3' : 'ALMM'}{' '}
                       <a
                         href={getExplorerAddressUrl(activePositionManager)}
                         target="_blank"
@@ -3628,7 +3631,7 @@ function LiquidityContent() {
                         onClick={() => void handleManualApprove()}
                         className="rounded-lg bg-amber-600 px-3 py-2 font-medium text-white hover:bg-amber-500 disabled:opacity-50"
                       >
-                        Approve
+                        {t.liquidity.approveBtn}
                       </button>
                     </div>
                   </div>

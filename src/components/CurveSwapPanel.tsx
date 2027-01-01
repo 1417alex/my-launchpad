@@ -45,7 +45,13 @@ import {
   toHexQuantity,
   waitForReceipt,
 } from '@/lib/ammora-onchain-encoder';
-import { discoverGiwaLaunches, getDiscoverySnapshot, refreshSingleCurveReserve } from '@/lib/discover-giwa-launches';
+import {
+  discoverGiwaLaunches,
+  getDiscoverySnapshot,
+  refreshSingleCurveReserve,
+  subscribeDiscoveryState,
+  type DiscoveredLaunch,
+} from '@/lib/discover-giwa-launches';
 import { readSavedCurves, upsertSavedCurve, type SavedCurveEntry } from '@/lib/launched-tokens';
 import { getEthereumProvider, shortAddress } from '@/lib/wallet';
 
@@ -138,9 +144,12 @@ export function CurveSwapPanel({
 }) {
   const roomy = size === 'comfortable';
   const { address, isOnGiwaSepolia, connect, switchToGiwa } = useWallet();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isRu = locale === 'ru';
 
   const [savedCurves, setSavedCurves] = useState<SavedCurveEntry[]>([]);
+  const [discoveredLaunches, setDiscoveredLaunches] = useState<DiscoveredLaunch[]>([]);
+  const [activePresetPct, setActivePresetPct] = useState<number | null>(null);
   const [discovering, setDiscovering] = useState(false);
 
   const [curveInput, setCurveInput] = useState(initialCurveAddress?.trim() || '');
@@ -291,6 +300,7 @@ export function CurveSwapPanel({
       setDiscovering(true);
       try {
         await discoverGiwaLaunches({ force });
+        setDiscoveredLaunches(getDiscoverySnapshot().launches);
         const refreshed = readSavedCurves();
         setSavedCurves(refreshed);
         setCurveInput((prev) => {
@@ -310,6 +320,17 @@ export function CurveSwapPanel({
     },
     [initialCurveAddress],
   );
+
+  useEffect(() => {
+    const snap = getDiscoverySnapshot();
+    if (snap.launches.length > 0) {
+      setDiscoveredLaunches(snap.launches);
+    }
+    const unsub = subscribeDiscoveryState((next) => {
+      setDiscoveredLaunches(next.launches);
+    });
+    return unsub;
+  }, []);
 
   useEffect(() => {
     const local = readSavedCurves();
@@ -527,6 +548,7 @@ export function CurveSwapPanel({
   }
 
   function handleSellPreset(pct: 25 | 50 | 100) {
+    setActivePresetPct(pct);
     if (!curveInfo || !tokenBalanceRaw || tokenBalanceRaw <= 0n) {
       setErrorMsg(`No ${baseSymbol} balance in connected wallet to sell.`);
       return;
@@ -1047,6 +1069,7 @@ export function CurveSwapPanel({
     (ethBalanceRaw !== null && ethBalanceRaw > GAS_RESERVE_WEI ? ethBalanceRaw - GAS_RESERVE_WEI : 0n);
 
   const handleBuyPreset = (pct: 25 | 50 | 75 | 100) => {
+    setActivePresetPct(pct);
     if (!curveInfo || remainingBuyWei <= 0n) return;
     let targetWei = pct === 100 ? grossMaxBuyWei : (remainingBuyWei * BigInt(pct)) / 100n;
     if (
@@ -1075,16 +1098,37 @@ export function CurveSwapPanel({
 
   const applyExactAmount = (valStr: string) => {
     if (!curveInfo || !valStr) return;
+    setActivePresetPct(100);
     setAmountInput(valStr);
     setQuoteResult(null);
     setErrorMsg(null);
     void fetchQuote(curveInfo, side, valStr, true);
   };
 
-  const dropdownCurves = savedCurves.filter((c) => {
-    const isCurrent = c.curveAddress.toLowerCase() === curveInput.trim().toLowerCase();
-    return c.status === 1 || isCurrent;
-  });
+  const dropdownCurves = React.useMemo(() => {
+    const currentLower = curveInput.trim().toLowerCase();
+    const byAddr = new Map<string, { curveAddress: string; symbol: string; status: number }>();
+    for (const c of savedCurves) {
+      const key = c.curveAddress.toLowerCase();
+      if (!byAddr.has(key)) {
+        byAddr.set(key, { curveAddress: c.curveAddress, symbol: c.symbol || 'TOKEN', status: c.status });
+      }
+    }
+    for (const l of discoveredLaunches) {
+      const key = l.curveAddress.toLowerCase();
+      if (!byAddr.has(key)) {
+        byAddr.set(key, { curveAddress: l.curveAddress, symbol: l.symbol || 'TOKEN', status: l.status });
+      } else {
+        const existing = byAddr.get(key)!;
+        if (l.status > existing.status) existing.status = l.status;
+        if ((!existing.symbol || existing.symbol === 'TOKEN') && l.symbol) existing.symbol = l.symbol;
+      }
+    }
+    return Array.from(byAddr.values()).filter((c) => {
+      const isCurrent = c.curveAddress.toLowerCase() === currentLower;
+      return c.status === 1 || isCurrent;
+    });
+  }, [savedCurves, discoveredLaunches, curveInput]);
 
   const lastEmittedCurveRef = useRef<string | null>(null);
 
@@ -1172,6 +1216,7 @@ export function CurveSwapPanel({
               onChange={(e) => {
                 if (e.target.value) {
                   setCurveInput(e.target.value);
+                  setActivePresetPct(null);
                   setQuoteResult(null);
                   setAllowanceRaw(null);
                   setErrorMsg(null);
@@ -1181,9 +1226,9 @@ export function CurveSwapPanel({
               className="min-h-[42px] w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 font-mono text-xs text-graphite-900 focus:border-accent-600 focus:outline-none"
             >
               {dropdownCurves.length === 0 ? (
-                <option value="">{discovering ? 'Discovering live launches…' : 'No active curves found yet'}</option>
+                <option value="">{discovering ? (isRu ? 'Поиск активных кривых…' : 'Discovering live launches…') : (isRu ? 'Активных кривых пока нет' : 'No active curves found yet')}</option>
               ) : (
-                <option value="">Choose an active curve…</option>
+                <option value="">{isRu ? 'Выберите активную кривую…' : 'Choose an active curve…'}</option>
               )}
               {dropdownCurves.map((c) => (
                 <option key={c.curveAddress} value={c.curveAddress}>
@@ -1213,6 +1258,7 @@ export function CurveSwapPanel({
             value={curveInput}
             onChange={(e) => {
               setCurveInput(e.target.value);
+              setActivePresetPct(null);
               setQuoteResult(null);
               setAllowanceRaw(null);
               setErrorMsg(null);
@@ -1288,7 +1334,7 @@ export function CurveSwapPanel({
             side === 'buy' ? 'bg-surface text-accent-600 shadow-sm' : 'text-graphite-500 hover:text-graphite-800'
           }`}
         >
-          Buy (WETH → {baseSymbol})
+          {isRu ? `Купить (WETH → ${baseSymbol})` : `Buy (WETH → ${baseSymbol})`}
         </button>
         <button
           type="button"
@@ -1297,7 +1343,7 @@ export function CurveSwapPanel({
             side === 'sell' ? 'bg-surface text-graphite-900 shadow-sm' : 'text-graphite-500 hover:text-graphite-800'
           }`}
         >
-          Sell ({baseSymbol} → WETH)
+          {isRu ? `Продать (${baseSymbol} → WETH)` : `Sell (${baseSymbol} → WETH)`}
         </button>
       </div>
 
@@ -1312,6 +1358,7 @@ export function CurveSwapPanel({
               dir="ltr"
               value={amountInput}
               onChange={(e) => {
+                setActivePresetPct(null);
                 setAmountInput(e.target.value);
                 setQuoteResult(null);
               }}
@@ -1319,7 +1366,7 @@ export function CurveSwapPanel({
             />
           </label>
           <label className="space-y-1">
-            <span className="text-[11px] text-graphite-500">Slippage (bps)</span>
+            <span className="text-[11px] text-graphite-500">{isRu ? 'Проскальзывание (bps)' : 'Slippage (bps)'}</span>
             <input
               type="number"
               value={slippageBps}
@@ -1332,15 +1379,19 @@ export function CurveSwapPanel({
         <div className="flex flex-wrap items-center justify-between gap-2">
           {side === 'sell' && address ? (
             <div className="flex items-center gap-1.5">
-              <span className="text-[10px] text-graphite-500">Sell preset:</span>
+              <span className="text-[10px] text-graphite-500">{isRu ? 'Доля продажи:' : 'Sell preset:'}</span>
               {([25, 50, 100] as const).map((pct) => (
                 <button
                   key={pct}
                   type="button"
                   onClick={() => handleSellPreset(pct)}
-                  className="rounded border border-graphite-100 bg-canvas px-2 py-0.5 text-[10px] font-medium text-graphite-700 hover:border-accent-600 hover:text-accent-600"
+                  className={`rounded border px-2 py-0.5 text-[10px] font-medium transition ${
+                    activePresetPct === pct
+                      ? 'border-accent-600 bg-accent-600 text-white'
+                      : 'border-graphite-100 bg-canvas text-graphite-700 hover:border-accent-600 hover:text-accent-600'
+                  }`}
                 >
-                  {pct === 100 ? 'Max' : `${pct}%`}
+                  {pct === 100 ? (isRu ? 'Макс' : 'Max') : `${pct}%`}
                 </button>
               ))}
             </div>
@@ -1352,8 +1403,8 @@ export function CurveSwapPanel({
                   type="button"
                   onClick={() => handleBuyPreset(pct)}
                   className={`rounded border px-2 py-0.5 font-mono text-[10px] font-medium transition ${
-                    pct === 100
-                      ? 'border-emerald-400/60 bg-emerald-600/15 text-emerald-700 hover:bg-emerald-600 hover:text-white'
+                    activePresetPct === pct
+                      ? 'border-accent-600 bg-accent-600 text-white'
                       : 'border-graphite-100 bg-canvas text-graphite-700 hover:border-accent-600 hover:text-accent-600'
                   }`}
                 >
