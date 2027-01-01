@@ -1111,16 +1111,17 @@ export function CurveSwapPanel({
     for (const c of savedCurves) {
       const key = c.curveAddress.toLowerCase();
       if (!byAddr.has(key)) {
-        byAddr.set(key, { curveAddress: c.curveAddress, symbol: c.symbol || 'TOKEN', status: c.status });
+        byAddr.set(key, { curveAddress: c.curveAddress, symbol: c.symbol || 'TOKEN', status: c.status ?? 0 });
       }
     }
     for (const l of discoveredLaunches) {
       const key = l.curveAddress.toLowerCase();
+      const lStatus = l.status ?? 0;
       if (!byAddr.has(key)) {
-        byAddr.set(key, { curveAddress: l.curveAddress, symbol: l.symbol || 'TOKEN', status: l.status });
+        byAddr.set(key, { curveAddress: l.curveAddress, symbol: l.symbol || 'TOKEN', status: lStatus });
       } else {
         const existing = byAddr.get(key)!;
-        if (l.status > existing.status) existing.status = l.status;
+        if (lStatus > existing.status) existing.status = lStatus;
         if ((!existing.symbol || existing.symbol === 'TOKEN') && l.symbol) existing.symbol = l.symbol;
       }
     }
