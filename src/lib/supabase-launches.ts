@@ -117,8 +117,10 @@ export async function readLaunchesFromSupabaseServer(
       signal: controller.signal,
       ...(useNoStore ? { cache: 'no-store' as const } : { next: { revalidate: revalidateSec } }),
     };
+    const selectCols =
+      'curve_address,token_address,symbol,name,decimals,status,quote_reserve,migration_quote_threshold,progress_bps,block_number,creator,config_id,image_url';
     const res = await fetch(
-      `${cfg.url}/rest/v1/launches?select=*&order=block_number.desc&limit=500`,
+      `${cfg.url}/rest/v1/launches?select=${selectCols}&order=block_number.desc&limit=500`,
       fetchInit,
     );
     if (!res.ok) return [];

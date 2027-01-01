@@ -50,6 +50,31 @@ const IMAGE_RESOLUTION_BUDGET_MS = 1_500;
 const TIP_OVERLAP_BLOCKS = 64n;
 const SUPABASE_TIMEOUT_MS = 8_000;
 
+function sanitizeLaunchForList(item: DiscoveredLaunch): DiscoveredLaunch {
+  const out: DiscoveredLaunch = { ...item };
+  if (out.metadataURI) {
+    const lower = out.metadataURI.toLowerCase();
+    const isBloated =
+      out.metadataURI.length > 512 ||
+      lower.includes('base64,') ||
+      (Boolean(out.imageUrl) && lower.startsWith('data:'));
+    if (isBloated) {
+      delete out.metadataURI;
+    }
+  }
+  if (out.imageUrl && out.imageUrl.length > 120_000 && out.imageUrl.toLowerCase().startsWith('data:')) {
+    delete out.imageUrl;
+  }
+  return out;
+}
+
+function sanitizePayload(payload: CachedResponse): CachedResponse {
+  return {
+    ...payload,
+    launches: payload.launches.map(sanitizeLaunchForList),
+  };
+}
+
 function hydrateMemoryFromLaunches(launches: ReadonlyArray<DiscoveredLaunch>): CachedResponse {
   let maxBlock = 0n;
   for (const item of launches) {
@@ -643,7 +668,7 @@ export async function GET(request: Request) {
   ) {
     return NextResponse.json(
       {
-        ...cachedPayload,
+        ...sanitizePayload(cachedPayload),
         needsBackfill: computeNeedsBackfill(cachedPayload.launches),
         source: 'cache',
         durationMs: Date.now() - reqStart,
@@ -667,7 +692,7 @@ export async function GET(request: Request) {
       cachedAt = Date.now();
       return NextResponse.json(
         {
-          ...hydrated,
+          ...sanitizePayload(hydrated),
           source: 'supabase',
           durationMs: Date.now() - reqStart,
         },
@@ -734,7 +759,7 @@ export async function GET(request: Request) {
     const data = await inFlightRefresh;
     if (data.launches.length === 0 && cachedPayload && cachedPayload.launches.length > 0) {
       return NextResponse.json(
-        { ...cachedPayload, stale: true },
+        { ...sanitizePayload(cachedPayload), stale: true },
         {
           status: 200,
           headers: {
@@ -745,7 +770,7 @@ export async function GET(request: Request) {
     }
     return NextResponse.json(
       {
-        ...data,
+        ...sanitizePayload(data),
         source: 'scan',
         durationMs: Date.now() - reqStart,
       },
@@ -758,7 +783,7 @@ export async function GET(request: Request) {
     );
   } catch {
     const fallback: CachedResponse & { stale: true } = cachedPayload
-      ? { ...cachedPayload, stale: true }
+      ? { ...sanitizePayload(cachedPayload), stale: true }
       : { fetchedAt: Date.now(), launches: [], libertyCount: 0, stale: true };
     return NextResponse.json(fallback, {
       status: 200,

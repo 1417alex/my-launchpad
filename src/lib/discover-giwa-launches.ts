@@ -319,15 +319,42 @@ function readLocalCache(allowStale = false): CachePayload | null {
   return null;
 }
 
+function slimLaunchForStorage(item: DiscoveredLaunch, dropInlineImages = false): DiscoveredLaunch {
+  const out: DiscoveredLaunch = { ...item };
+  if (out.metadataURI) {
+    const lower = out.metadataURI.toLowerCase();
+    if (out.metadataURI.length > 512 || lower.includes('base64,') || (out.imageUrl && lower.startsWith('data:'))) {
+      delete out.metadataURI;
+    }
+  }
+  if (dropInlineImages && out.imageUrl && out.imageUrl.toLowerCase().startsWith('data:') && out.imageUrl.length > 2_048) {
+    delete out.imageUrl;
+  }
+  return out;
+}
+
 function writeLocalCache(payload: CachePayload): void {
   const merged = mergeLaunches(memoryCache?.launches ?? [], payload.launches);
   const safePayload: CachePayload = { fetchedAt: payload.fetchedAt, launches: merged };
   memoryCache = safePayload;
   if (typeof window === 'undefined') return;
+  const slimPayload: CachePayload = {
+    fetchedAt: payload.fetchedAt,
+    launches: merged.map((item) => slimLaunchForStorage(item, false)),
+  };
   try {
-    window.localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(safePayload));
+    window.localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(slimPayload));
   } catch {
-    // ignore quota errors
+    // Retry without large inline base64 data URIs on QuotaExceededError
+    try {
+      const compactPayload: CachePayload = {
+        fetchedAt: payload.fetchedAt,
+        launches: merged.map((item) => slimLaunchForStorage(item, true)),
+      };
+      window.localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(compactPayload));
+    } catch {
+      // ignore if storage is completely unavailable
+    }
   }
 }
 
