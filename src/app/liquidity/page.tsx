@@ -1942,6 +1942,8 @@ function LiquidityContent() {
   const badge = snapshot ? friendlyStatusBadge(snapshot.status) : null;
   const isGraduated = snapshot?.status === 3;
   const showLiquidityForm = isGraduated || showOverridePanel;
+  const resolvingPool = poolResolveStatus === 'loading';
+  const refreshBusy = discovering || busy || resolvingPool;
 
   const activeCurveHref = curveInput.trim() ? `/swap?curve=${curveInput.trim()}` : '/swap';
 
@@ -2024,12 +2026,16 @@ function LiquidityContent() {
                 </button>
                 <button
                   type="button"
-                  disabled={discovering || busy}
+                  disabled={refreshBusy}
                   onClick={() => void runDiscovery(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-graphite-100 bg-surface px-3.5 py-2 text-xs font-medium text-graphite-700 transition hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-medium transition disabled:cursor-wait ${
+                    resolvingPool
+                      ? 'border-accent-500 bg-accent-50 text-accent-600 shadow-[0_0_12px_rgba(124,58,237,0.22)]'
+                      : 'border-graphite-100 bg-surface text-graphite-700 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50'
+                  }`}
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${discovering || busy ? 'animate-spin' : ''}`} />
-                  Refresh
+                  <RefreshCw className={`h-3.5 w-3.5 ${refreshBusy ? 'animate-spin' : ''}`} />
+                  {resolvingPool && !busy ? 'Searching pool…' : 'Refresh'}
                 </button>
               </div>
             </div>
@@ -2081,15 +2087,19 @@ function LiquidityContent() {
 
               <button
                 type="button"
-                disabled={discovering || busy}
+                disabled={refreshBusy}
                 onClick={() => {
                   void runDiscovery(true);
                   if (curveInput.trim()) void loadCurveStatus(curveInput);
                 }}
-                className="inline-flex h-[42px] shrink-0 items-center gap-1.5 rounded-lg border border-graphite-100 bg-canvas px-3.5 text-xs font-medium text-graphite-700 transition hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
+                className={`inline-flex h-[42px] shrink-0 items-center gap-1.5 rounded-lg border px-3.5 text-xs font-medium transition disabled:cursor-wait ${
+                  resolvingPool
+                    ? 'border-accent-500 bg-accent-50 text-accent-600 shadow-[0_0_12px_rgba(124,58,237,0.22)]'
+                    : 'border-graphite-100 bg-canvas text-graphite-700 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50'
+                }`}
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${discovering || busy ? 'animate-spin' : ''}`} />
-                Refresh
+                <RefreshCw className={`h-3.5 w-3.5 ${refreshBusy ? 'animate-spin' : ''}`} />
+                {resolvingPool && !busy ? 'Searching pool…' : 'Refresh'}
               </button>
             </div>
           )}
@@ -2440,7 +2450,12 @@ function LiquidityContent() {
                       placeholder={`0x... ${poolManagerKind === 'clv3' ? 'CL-V3' : 'ALMM'} pool address`}
                       className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 font-mono text-xs sm:text-sm text-graphite-900"
                     />
-                    {poolResolveNote && (
+                    {resolvingPool ? (
+                      <p className="inline-flex items-center gap-1.5 text-[11px] font-medium text-accent-600">
+                        <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-accent-500" />
+                        Searching pool contract…
+                      </p>
+                    ) : poolResolveNote ? (
                       <p
                         className={`text-[11px] ${
                           poolResolveStatus === 'found'
@@ -2452,7 +2467,7 @@ function LiquidityContent() {
                       >
                         {poolResolveNote}
                       </p>
-                    )}
+                    ) : null}
                   </label>
                 ) : (
                   <div className="space-y-2">
