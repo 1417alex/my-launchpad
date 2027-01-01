@@ -742,6 +742,61 @@ async function resolveGraduatedPoolAddress(
   return null;
 }
 
+async function fetchClv3ManagerLogsChunked(
+  topics: ReadonlyArray<string | null>,
+  latest: bigint,
+  maxLookback: bigint = 250_000n,
+  chunkSize: bigint = SAFE_LOG_CHUNK_BLOCKS,
+): Promise<LogLike[]> {
+  const collected: LogLike[] = [];
+  const floor = latest > maxLookback ? latest - maxLookback : 0n;
+  let toBlock = latest;
+  while (toBlock > floor) {
+    const fromBlock = toBlock - chunkSize > floor ? toBlock - chunkSize : floor;
+    try {
+      const batch = await queuedRpcPost<LogLike[]>('eth_getLogs', [
+        {
+          address: AMMORA_GIWA_CLV3_POSITION_MANAGER,
+          topics,
+          fromBlock: `0x${fromBlock.toString(16)}`,
+          toBlock: `0x${toBlock.toString(16)}`,
+        },
+      ]);
+      if (Array.isArray(batch) && batch.length > 0) {
+        collected.push(...batch);
+      }
+    } catch {
+      // Retry in 10k-block sub-chunks if RPC rejects 50k ranges
+      if (toBlock - fromBlock > 10_000n) {
+        let subTo = toBlock;
+        while (subTo >= fromBlock) {
+          const subFrom = subTo - 10_000n > fromBlock ? subTo - 10_000n : fromBlock;
+          try {
+            const subBatch = await queuedRpcPost<LogLike[]>('eth_getLogs', [
+              {
+                address: AMMORA_GIWA_CLV3_POSITION_MANAGER,
+                topics,
+                fromBlock: `0x${subFrom.toString(16)}`,
+                toBlock: `0x${subTo.toString(16)}`,
+              },
+            ]);
+            if (Array.isArray(subBatch) && subBatch.length > 0) {
+              collected.push(...subBatch);
+            }
+          } catch {
+            // continue remaining sub-chunks
+          }
+          if (subFrom === 0n) break;
+          subTo = subFrom - 1n;
+        }
+      }
+    }
+    if (fromBlock === 0n) break;
+    toBlock = fromBlock - 1n;
+  }
+  return collected;
+}
+
 async function discoverOwnedClv3Positions(
   userAddress: `0x${string}`,
   targetPoolAddress?: string,
@@ -750,60 +805,72 @@ async function discoverOwnedClv3Positions(
     const latestHex = await queuedRpcPost<string>('eth_blockNumber', []);
     if (!latestHex || !/^0x[0-9a-fA-F]+$/.test(latestHex)) return [];
     const latest = BigInt(latestHex);
-    const from = latest > 100_000n ? latest - 100_000n : 0n;
 
-    const logs = await queuedRpcPost<LogLike[]>('eth_getLogs', [
-      {
-        address: AMMORA_GIWA_CLV3_POSITION_MANAGER,
-        topics: [ERC721_TRANSFER_TOPIC, null, padTopicAddress(userAddress)],
-        fromBlock: `0x${from.toString(16)}`,
-        toBlock: latestHex,
-      },
+    const userTopic = padTopicAddress(userAddress);
+    const poolValid = Boolean(targetPoolAddress && /^0x[0-9a-fA-F]{40}$/.test(targetPoolAddress.trim()));
+    const poolClean = poolValid ? targetPoolAddress!.trim().toLowerCase() : '';
+
+    // 1. Targeted PositionCreated(tokenId, pool, owner) logs for exact pool + wallet (fastest, smallest payload)
+    // 2. ERC-721 Transfer(from, to=owner, tokenId) logs to catch positions received via transfer
+    const [pcLogs, transferLogs] = await Promise.all([
+      poolValid
+        ? fetchClv3ManagerLogsChunked(
+            [CLV3_POSITION_CREATED_TOPIC, null, padTopicAddress(poolClean), userTopic],
+            latest,
+          )
+        : Promise.resolve([] as LogLike[]),
+      fetchClv3ManagerLogsChunked([ERC721_TRANSFER_TOPIC, null, userTopic], latest),
     ]);
-    if (!Array.isArray(logs) || logs.length === 0) return [];
 
-    // Collect unique tokenIds, newest first, capped to 20 to keep RPC light
     const tokenIds: bigint[] = [];
     const seen = new Set<string>();
-    for (let i = logs.length - 1; i >= 0 && tokenIds.length < 20; i--) {
-      const log = logs[i];
-      const tidTopic = log?.topics?.[3];
-      if (!tidTopic || !/^0x[0-9a-fA-F]{1,64}$/.test(tidTopic)) continue;
+    const knownPoolMatches = new Set<string>();
+
+    const addTokenIdFromTopic = (tidTopic: string | undefined, isPoolMatch: boolean) => {
+      if (!tidTopic || !/^0x[0-9a-fA-F]{1,64}$/.test(tidTopic)) return;
       try {
         const tid = BigInt(tidTopic);
-        if (tid <= 0n) continue;
+        if (tid <= 0n) return;
         const key = tid.toString();
-        if (seen.has(key)) continue;
+        if (isPoolMatch) knownPoolMatches.add(key);
+        if (seen.has(key) || tokenIds.length >= 24) return;
         seen.add(key);
         tokenIds.push(tid);
       } catch {
         // skip invalid topic
       }
+    };
+
+    // Prioritize PositionCreated matches (newest first)
+    for (let i = pcLogs.length - 1; i >= 0; i--) {
+      addTokenIdFromTopic(pcLogs[i]?.topics?.[1], true);
+    }
+    for (let i = transferLogs.length - 1; i >= 0; i--) {
+      addTokenIdFromTopic(transferLogs[i]?.topics?.[3], false);
     }
 
-    const userLower = userAddress.toLowerCase();
-    const poolValid = Boolean(targetPoolAddress && /^0x[0-9a-fA-F]{40}$/.test(targetPoolAddress.trim()));
-    const poolClean = poolValid ? targetPoolAddress!.trim().toLowerCase() : '';
+    if (tokenIds.length === 0) return [];
 
+    const userLower = userAddress.toLowerCase();
     const results = await Promise.allSettled(
       tokenIds.map(async (tokenId): Promise<OwnedClv3Position | null> => {
         const ownerHex = await ethCall(
           AMMORA_GIWA_CLV3_POSITION_MANAGER,
           encodeErc721OwnerOf(tokenId),
           undefined,
-          true,
+          false,
         );
         if (!ownerHex || ownerHex === '0x') return null;
         const owner = decodeAddress(ownerHex).toLowerCase();
         if (owner !== userLower) return null;
 
         let liquidity = 0n;
-        let matchesPool = false;
+        let matchesPool = knownPoolMatches.has(tokenId.toString());
 
         const [liqRes, posRes] = await Promise.allSettled([
-          ethCall(AMMORA_GIWA_CLV3_POSITION_MANAGER, encodeClv3TotalPositionLiquidity(tokenId), undefined, true),
-          poolValid
-            ? ethCall(AMMORA_GIWA_CLV3_POSITION_MANAGER, encodeClv3GetPosition(tokenId), undefined, true)
+          ethCall(AMMORA_GIWA_CLV3_POSITION_MANAGER, encodeClv3TotalPositionLiquidity(tokenId), undefined, false),
+          !matchesPool && poolValid
+            ? ethCall(AMMORA_GIWA_CLV3_POSITION_MANAGER, encodeClv3GetPosition(tokenId), undefined, false)
             : Promise.resolve('0x'),
         ]);
         if (liqRes.status === 'fulfilled' && liqRes.value && liqRes.value !== '0x') {
@@ -813,7 +880,7 @@ async function discoverOwnedClv3Positions(
             liquidity = 0n;
           }
         }
-        if (poolValid && posRes.status === 'fulfilled' && posRes.value && posRes.value !== '0x') {
+        if (!matchesPool && poolValid && posRes.status === 'fulfilled' && posRes.value && posRes.value !== '0x') {
           matchesPool = hexContainsAddress(posRes.value, poolClean);
         }
 
@@ -828,6 +895,9 @@ async function discoverOwnedClv3Positions(
 
     return owned.sort((a, b) => {
       if (a.matchesPool !== b.matchesPool) return a.matchesPool ? -1 : 1;
+      const aActive = a.liquidity > 0n ? 1 : 0;
+      const bActive = b.liquidity > 0n ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
       return b.tokenId > a.tokenId ? 1 : b.tokenId < a.tokenId ? -1 : 0;
     });
   } catch {
@@ -852,6 +922,7 @@ function LiquidityContent() {
   const resolveReqIdRef = useRef<number>(0);
   const curveReqIdRef = useRef<number>(0);
   const pairReqIdRef = useRef<number>(0);
+  const positionsReqIdRef = useRef<number>(0);
   const balanceRetryTimerRef = useRef<number | null>(null);
 
   const [curveInput, setCurveInput] = useState(initialCurve);
@@ -874,6 +945,7 @@ function LiquidityContent() {
   const [positionId, setPositionId] = useState('');
   const [ownedClv3Positions, setOwnedClv3Positions] = useState<OwnedClv3Position[]>([]);
   const [loadingOwnedPositions, setLoadingOwnedPositions] = useState(false);
+  const [showManualPositionId, setShowManualPositionId] = useState(false);
   const [baseAmountInput, setBaseAmountInput] = useState('');
   const [wethAmountInput, setWethAmountInput] = useState('0.001');
   const [removePct, setRemovePct] = useState<25 | 50 | 100>(100);
@@ -939,16 +1011,25 @@ function LiquidityContent() {
   );
 
   const refreshOwnedPositions = useCallback(async () => {
+    const reqId = ++positionsReqIdRef.current;
     if (!address || poolManagerKind !== 'clv3') {
       setOwnedClv3Positions([]);
+      setLoadingOwnedPositions(false);
       return;
     }
     setLoadingOwnedPositions(true);
     try {
       const list = await discoverOwnedClv3Positions(address, poolAddress);
+      if (reqId !== positionsReqIdRef.current) return;
       setOwnedClv3Positions(list);
+      const best =
+        list.find((p) => p.matchesPool && p.liquidity > 0n) ??
+        list.find((p) => p.matchesPool);
+      if (best) {
+        setPositionId((prev) => (prev.trim() ? prev : best.tokenId.toString()));
+      }
     } finally {
-      setLoadingOwnedPositions(false);
+      if (reqId === positionsReqIdRef.current) setLoadingOwnedPositions(false);
     }
   }, [address, poolManagerKind, poolAddress]);
 
@@ -983,6 +1064,7 @@ function LiquidityContent() {
     const curveReqId = ++curveReqIdRef.current;
     resolveReqIdRef.current += 1;
     pairReqIdRef.current += 1;
+    positionsReqIdRef.current += 1;
 
     setErrorMsg(null);
     setStatusMsg(null);
@@ -995,6 +1077,7 @@ function LiquidityContent() {
     setOwnedClv3Positions([]);
     setLoadingOwnedPositions(false);
     setPositionId('');
+    setShowManualPositionId(false);
     setBaseAmountInput('');
 
     const trimmed = rawAddr.trim();
@@ -1313,21 +1396,13 @@ function LiquidityContent() {
 
   useEffect(() => {
     if (!address || poolManagerKind !== 'clv3' || snapshot?.status !== 3 || !poolAddress.trim()) {
+      positionsReqIdRef.current += 1;
       setOwnedClv3Positions([]);
+      setLoadingOwnedPositions(false);
       return;
     }
-    let cancelled = false;
-    setLoadingOwnedPositions(true);
-    void discoverOwnedClv3Positions(address, poolAddress).then((list) => {
-      if (!cancelled) {
-        setOwnedClv3Positions(list);
-        setLoadingOwnedPositions(false);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [address, poolManagerKind, poolAddress, snapshot?.status]);
+    void refreshOwnedPositions();
+  }, [address, poolManagerKind, poolAddress, snapshot?.status, refreshOwnedPositions]);
 
   async function handleGraduate() {
     setErrorMsg(null);
@@ -2536,7 +2611,10 @@ function LiquidityContent() {
                     {poolManagerKind === 'clv3' && address && (
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                         {loadingOwnedPositions ? (
-                          <span className="text-graphite-500">Scanning your CL-V3 positions…</span>
+                          <span className="inline-flex items-center gap-1.5 text-accent-600">
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                            Searching your positions…
+                          </span>
                         ) : ownedClv3Positions.length > 0 ? (
                           <>
                             <span className="text-graphite-500">Your positions:</span>
@@ -2697,7 +2775,100 @@ function LiquidityContent() {
               </div>
             ) : (
               <div className="space-y-4">
-                <div className="space-y-2">
+                {poolManagerKind === 'clv3' && address ? (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-graphite-700">Your Positions</span>
+                      <button
+                        type="button"
+                        disabled={loadingOwnedPositions}
+                        onClick={() => void refreshOwnedPositions()}
+                        className="inline-flex items-center gap-1 rounded-md border border-graphite-100 bg-canvas px-2.5 py-1 text-[11px] font-medium text-graphite-700 transition hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${loadingOwnedPositions ? 'animate-spin' : ''}`} />
+                        Refresh
+                      </button>
+                    </div>
+
+                    {loadingOwnedPositions ? (
+                      <div
+                        role="status"
+                        className="flex items-center gap-2.5 rounded-lg border border-accent-500/30 bg-accent-50 px-3.5 py-2.5 text-sm font-medium text-accent-600"
+                      >
+                        <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                        <span>Searching your positions…</span>
+                      </div>
+                    ) : ownedClv3Positions.length > 0 ? (
+                      <div className="flex flex-wrap gap-2">
+                        {ownedClv3Positions.map((pos) => {
+                          const selected = positionId.trim() === pos.tokenId.toString();
+                          const isActive = pos.liquidity > 0n;
+                          return (
+                            <button
+                              key={pos.tokenId.toString()}
+                              type="button"
+                              onClick={() => setPositionId(pos.tokenId.toString())}
+                              className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 font-mono text-xs font-medium transition ${
+                                selected
+                                  ? 'border-accent-600 bg-accent-50 text-accent-600'
+                                  : pos.matchesPool && isActive
+                                    ? 'border-emerald-300 bg-emerald-50/70 text-emerald-700 hover:border-emerald-500'
+                                    : 'border-graphite-100 bg-canvas text-graphite-700 hover:border-accent-600'
+                              }`}
+                            >
+                              <span>Position #{pos.tokenId.toString()}</span>
+                              <span
+                                className={`rounded px-1.5 py-0.5 font-sans text-[10px] font-medium ${
+                                  pos.matchesPool && isActive
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                    : isActive
+                                      ? 'bg-graphite-100 text-graphite-600'
+                                      : 'bg-graphite-100 text-graphite-500'
+                                }`}
+                              >
+                                {pos.matchesPool
+                                  ? isActive
+                                    ? 'Active'
+                                    : 'Closed'
+                                  : isActive
+                                    ? 'Other pool'
+                                    : 'Closed'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="rounded-lg border border-graphite-100 bg-canvas px-3.5 py-3 text-xs text-graphite-500">
+                        No active positions found for this pool.
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setShowManualPositionId((prev) => !prev)}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-graphite-500 hover:text-accent-600"
+                    >
+                      {showManualPositionId ? (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      )}
+                      Enter Position ID manually
+                    </button>
+
+                    {showManualPositionId && (
+                      <input
+                        type="number"
+                        min="1"
+                        value={positionId}
+                        onChange={(e) => setPositionId(e.target.value)}
+                        placeholder="e.g. 4919"
+                        className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 font-mono text-sm text-graphite-900 sm:max-w-xs"
+                      />
+                    )}
+                  </div>
+                ) : (
                   <label className="block space-y-1.5">
                     <span className="text-xs font-medium text-graphite-700">Position ID</span>
                     <input
@@ -2705,47 +2876,11 @@ function LiquidityContent() {
                       min="1"
                       value={positionId}
                       onChange={(e) => setPositionId(e.target.value)}
-                      placeholder={poolManagerKind === 'clv3' ? 'e.g. 4910' : 'e.g. 1'}
+                      placeholder={poolManagerKind === 'clv3' ? 'e.g. 4919' : 'e.g. 1'}
                       className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 font-mono text-sm text-graphite-900 sm:max-w-xs"
                     />
                   </label>
-                  {poolManagerKind === 'clv3' && address && (
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                      {loadingOwnedPositions ? (
-                        <span className="text-graphite-500">Scanning your CL-V3 positions…</span>
-                      ) : ownedClv3Positions.length > 0 ? (
-                        <>
-                          <span className="text-graphite-500">Your positions:</span>
-                          {ownedClv3Positions.map((pos) => (
-                            <button
-                              key={pos.tokenId.toString()}
-                              type="button"
-                              onClick={() => setPositionId(pos.tokenId.toString())}
-                              className={`rounded-md border px-2 py-0.5 font-mono transition ${
-                                positionId.trim() === pos.tokenId.toString()
-                                  ? 'border-accent-600 bg-accent-50 text-accent-600'
-                                  : pos.matchesPool
-                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:border-emerald-500'
-                                    : 'border-graphite-100 bg-canvas text-graphite-700 hover:border-accent-600'
-                              }`}
-                            >
-                              #{pos.tokenId.toString()}
-                              {pos.matchesPool ? ' • pool' : ''}
-                            </button>
-                          ))}
-                          <button
-                            type="button"
-                            onClick={() => void refreshOwnedPositions()}
-                            title="Rescan CL-V3 positions"
-                            className="rounded p-1 text-graphite-500 hover:text-accent-600"
-                          >
-                            <RefreshCw className="h-3 w-3" />
-                          </button>
-                        </>
-                      ) : null}
-                    </div>
-                  )}
-                </div>
+                )}
 
                 <div className="space-y-2">
                   <span className="text-xs font-medium text-graphite-700">Percent to remove</span>
@@ -2881,7 +3016,7 @@ function LiquidityContent() {
 
                   <div className="space-y-2 border-t border-graphite-100 pt-3">
                     <div className="text-[11px] font-medium text-graphite-700">
-                      Manual Token Approval ({poolManagerKind === 'clv3' ? 'CL-V3' : 'ALMM'}{' '}
+                      Manual Token Approval (Optional — only for Add Liquidity, not needed for Remove Liquidity) ({poolManagerKind === 'clv3' ? 'CL-V3' : 'ALMM'}{' '}
                       <a
                         href={getExplorerAddressUrl(activePositionManager)}
                         target="_blank"
