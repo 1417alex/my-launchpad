@@ -13,6 +13,9 @@ export const FEE_VAULT_ADDRESS = '0x414Be4a093fDFd7292dCa95C4D6fdD3905Ee6800' as
 export const AMMORA_GIWA_YIELD_VAULT_FACTORY = '0x9f37ab9afba33ca28ea28327f0946343ee301c7f' as `0x${string}`;
 export const AMMORA_GIWA_ALMM_POSITION_MANAGER = '0xcde333bfa48ba90e6a6db75775488ac34d03e2c8' as `0x${string}`;
 export const AMMORA_GIWA_CLV3_POSITION_MANAGER = '0x089163706d9956d7baeCeDF4eAb4aD6CcE7Ca2D6' as `0x${string}`;
+export const AMMORA_GIWA_CLV3_FACTORY = '0x9eBD78f3839996014238728b4c9C2f2A4e6759Cb' as `0x${string}`;
+export const CLV3_POOL_CREATED_TOPIC0 =
+  '0x603c8d385d85729ac8ef25727455e64fc0f527ff08923c2d0f29291afb5a8883' as `0x${string}`;
 
 export const LAST_CURVE_ADDRESS_STORAGE_KEY = 'my_launchpad_last_curve_address';
 export const LAST_TOKEN_ADDRESS_STORAGE_KEY = 'my_launchpad_last_token_address';
@@ -77,6 +80,7 @@ export const SELECTORS = {
   clv3TotalPositionLiquidity: '0xd7d1a020',
   erc721OwnerOf: '0x6352211e',
   clv3GetPosition: '0xeb02c301',
+  clv3IsPool: '0x5b16ebb7',
 } as const;
 
 /** Verified Keccak-256 4-byte selectors for probing a graduated curve's ALMM pool address. */
@@ -571,6 +575,10 @@ export function encodeErc721OwnerOf(tokenId: bigint): `0x${string}` {
 
 export function encodeClv3GetPosition(tokenId: bigint): `0x${string}` {
   return `${SELECTORS.clv3GetPosition}${padUint256(tokenId)}` as `0x${string}`;
+}
+
+export function encodeClv3FactoryIsPool(pool: string): `0x${string}` {
+  return `${SELECTORS.clv3IsPool}${padAddress(pool)}` as `0x${string}`;
 }
 
 // --- ABI Decoders & Unit Helpers ---

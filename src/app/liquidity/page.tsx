@@ -19,7 +19,9 @@ import { getExplorerAddressUrl, getExplorerTxUrl } from '@/config/chain';
 import {
   ALMM_ACTIVE_BIN_SELECTORS,
   AMMORA_GIWA_ALMM_POSITION_MANAGER,
+  AMMORA_GIWA_CLV3_FACTORY,
   AMMORA_GIWA_CLV3_POSITION_MANAGER,
+  CLV3_POOL_CREATED_TOPIC0,
   CURVE_POOL_GETTER_SELECTORS,
   GIWA_WETH_ADDRESS,
   LAST_CURVE_ADDRESS_STORAGE_KEY,
@@ -40,6 +42,7 @@ import {
   encodeClv3AddLiquidityToPosition,
   encodeClv3ClaimPositionFees,
   encodeClv3CreatePositionAndAddLiquidity,
+  encodeClv3FactoryIsPool,
   encodeClv3GetPosition,
   encodeClv3RemoveAllLiquidityAndClosePosition,
   encodeClv3RemoveLiquidity,
@@ -76,25 +79,99 @@ const AMMORA_V4_GRADUATION_ADAPTER = '0xf1a0f23036aae88eececd1d9205dd78c388fe263
 const KNOWN_GRADUATED_POOLS_BY_SYMBOL: Record<string, { pool: `0x${string}`; managerKind: PoolManagerKind }> = {
   LBT: { pool: '0x7D074C876ed79AC66d071Cb31D6485858219Ef32', managerKind: 'clv3' },
 };
-// Verified Keccak-256 selectors for universal CL-V3 factory() pool lookup
-const FACTORY_SELECTOR = '0xc45a0155' as `0x${string}`; // factory()
-const FACTORY_PAIR_GETTER_SELECTORS = [
-  '0x531aa03e', // getPool(address,address)
-  '0xd9a641e1', // poolByPair(address,address)
-  '0x901754d7', // pools(address,address)
-  '0x1030914e', // getPoolByTokens(address,address)
-  '0xe6a43905', // getPair(address,address)
-] as const;
-const FACTORY_GET_POOLS_ARRAY_SELECTOR = '0x5b1dc86f'; // getPools(address,address)
-const FACTORY_FEE_GETTER_SELECTORS = [
-  '0x1698ee82', // getPool(address,address,uint24)
-  '0xb1779714', // getPool(address,address,uint16)
-  '0xacf6cc1a', // getPool(address,address,uint256)
-] as const;
-const COMMON_CLV3_FEES = [100, 500, 3000, 10000] as const;
 const SAFE_LOG_CHUNK_BLOCKS = 50_000n;
 const MAX_LOG_LOOKBACK_BLOCKS = 250_000n;
-let cachedClv3FactoryAddress: `0x${string}` | null = null;
+const FACTORY_INDEX_MAX_LOOKBACK_BLOCKS = 500_000n;
+const CLV3_POOL_INDEX_STORAGE_KEY = 'liberty:clv3-pool-index:v1';
+
+interface IndexedClv3Pool {
+  pool: `0x${string}`;
+  quoteToken: `0x${string}`;
+  blockNumber: number;
+}
+
+interface PersistedClv3PoolIndex {
+  lastScannedBlock: number;
+  oldestScannedBlock: number;
+  entries: Record<string, IndexedClv3Pool>;
+}
+
+const clv3PoolIndex = new Map<string, IndexedClv3Pool>();
+let clv3IndexLoaded = false;
+let clv3IndexLastScanned = 0n;
+let clv3IndexOldestScanned = 0n;
+
+function loadClv3PoolIndexFromStorage() {
+  if (clv3IndexLoaded) return;
+  clv3IndexLoaded = true;
+  if (typeof window === 'undefined') return;
+  try {
+    const raw = window.localStorage.getItem(CLV3_POOL_INDEX_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Partial<PersistedClv3PoolIndex>;
+    if (typeof parsed.lastScannedBlock === 'number' && parsed.lastScannedBlock > 0) {
+      clv3IndexLastScanned = BigInt(parsed.lastScannedBlock);
+    }
+    if (typeof parsed.oldestScannedBlock === 'number' && parsed.oldestScannedBlock > 0) {
+      clv3IndexOldestScanned = BigInt(parsed.oldestScannedBlock);
+    }
+    if (parsed.entries && typeof parsed.entries === 'object') {
+      for (const [baseLower, val] of Object.entries(parsed.entries)) {
+        if (val && /^0x[0-9a-fA-F]{40}$/.test(val.pool) && /^0x[0-9a-fA-F]{40}$/.test(val.quoteToken)) {
+          clv3PoolIndex.set(baseLower.toLowerCase(), {
+            pool: val.pool.toLowerCase() as `0x${string}`,
+            quoteToken: val.quoteToken.toLowerCase() as `0x${string}`,
+            blockNumber: typeof val.blockNumber === 'number' ? val.blockNumber : 0,
+          });
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt cache
+  }
+}
+
+function saveClv3PoolIndexToStorage() {
+  if (typeof window === 'undefined') return;
+  try {
+    const entries: Record<string, IndexedClv3Pool> = {};
+    for (const [k, v] of clv3PoolIndex.entries()) {
+      entries[k] = v;
+    }
+    const payload: PersistedClv3PoolIndex = {
+      lastScannedBlock: Number(clv3IndexLastScanned),
+      oldestScannedBlock: Number(clv3IndexOldestScanned),
+      entries,
+    };
+    window.localStorage.setItem(CLV3_POOL_INDEX_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function indexClv3PoolCreatedLogs(logs: ReadonlyArray<LogLike & { blockNumber?: string }>): number {
+  let added = 0;
+  for (const log of logs) {
+    const t0 = log.topics?.[0]?.toLowerCase();
+    if (t0 !== CLV3_POOL_CREATED_TOPIC0) continue;
+    const pool = decodeTopicAddress(log.topics?.[2]);
+    if (!pool) continue;
+    const data = log.data ?? '';
+    if (!data.startsWith('0x') || data.length < 130) continue;
+    const baseWord = data.slice(2, 66);
+    const quoteWord = data.slice(66, 130);
+    if (!/^0{24}[0-9a-fA-F]{40}$/i.test(baseWord) || !/^0{24}[0-9a-fA-F]{40}$/i.test(quoteWord)) continue;
+    const baseLower = `0x${baseWord.slice(24).toLowerCase()}`;
+    const quoteLower = `0x${quoteWord.slice(24).toLowerCase()}` as `0x${string}`;
+    const blockNumber = log.blockNumber && /^0x[0-9a-fA-F]+$/.test(log.blockNumber) ? Number(BigInt(log.blockNumber)) : 0;
+    const existing = clv3PoolIndex.get(baseLower);
+    if (!existing || blockNumber >= existing.blockNumber) {
+      clv3PoolIndex.set(baseLower, { pool: pool.toLowerCase() as `0x${string}`, quoteToken: quoteLower, blockNumber });
+      added += 1;
+    }
+  }
+  return added;
+}
 const MAX_UINT256 = (1n << 256n) - 1n;
 const UNLIMITED_ALLOWANCE_THRESHOLD = 1n << 255n;
 
@@ -258,29 +335,13 @@ function findClv3PoolInPositionCreatedLogs(
   return null;
 }
 
-function padUint256Word(n: number | bigint): string {
-  return BigInt(n).toString(16).padStart(64, '0');
-}
-
-function padAddrWord(addr: string): string {
-  return addr.toLowerCase().replace(/^0x/, '').padStart(64, '0');
-}
-
-function decodeFirstAddressFromDynamicArray(hex: string | undefined | null): `0x${string}` | null {
-  if (!hex || !hex.startsWith('0x')) return null;
-  const body = hex.slice(2);
-  if (body.length < 192) return null; // offset (64) + length (64) + element[0] (64)
+async function verifyClv3IsPool(poolAddr: `0x${string}`): Promise<boolean> {
   try {
-    const offsetBytes = Number(BigInt(`0x${body.slice(0, 64)}`));
-    const lenPos = offsetBytes * 2;
-    if (lenPos + 128 > body.length) return null;
-    const len = Number(BigInt(`0x${body.slice(lenPos, lenPos + 64)}`));
-    if (len <= 0) return null;
-    const firstWord = body.slice(lenPos + 64, lenPos + 128);
-    if (!/^0{24}[0-9a-fA-F]{40}$/i.test(firstWord)) return null;
-    return `0x${firstWord.slice(24).toLowerCase()}` as `0x${string}`;
+    const hex = await ethCall(AMMORA_GIWA_CLV3_FACTORY, encodeClv3FactoryIsPool(poolAddr), undefined, true);
+    if (!hex || hex === '0x' || hex.length < 66) return false;
+    return decodeUint256(hex) === 1n;
   } catch {
-    return null;
+    return true; // Trust PoolCreated log if RPC view probe transiently fails
   }
 }
 
@@ -289,81 +350,88 @@ async function resolvePoolViaClv3Factory(
   quoteToken: `0x${string}`,
   exclude: ReadonlySet<string>,
 ): Promise<`0x${string}` | null> {
+  loadClv3PoolIndexFromStorage();
+  const baseLower = baseToken.toLowerCase();
+  const quoteLower = quoteToken.toLowerCase();
+
+  const pickCached = (): `0x${string}` | null => {
+    const entry = clv3PoolIndex.get(baseLower);
+    if (!entry || exclude.has(entry.pool.toLowerCase())) return null;
+    if (entry.quoteToken === quoteLower || !quoteLower) return entry.pool;
+    return entry.pool;
+  };
+
+  // Instant <5ms cache hit
+  const cachedHit = pickCached();
+  if (cachedHit) return cachedHit;
+
   try {
-    let factoryAddr = cachedClv3FactoryAddress;
-    if (!factoryAddr) {
-      const fHex = await ethCall(AMMORA_GIWA_CLV3_POSITION_MANAGER, FACTORY_SELECTOR, undefined, true);
-      if (!fHex || fHex === '0x' || fHex.length < 66) return null;
-      const decoded = decodeAddress(fHex).toLowerCase() as `0x${string}`;
-      if (!/^0x[0-9a-f]{40}$/.test(decoded) || decoded === ZERO_ADDRESS) return null;
-      cachedClv3FactoryAddress = decoded;
-      factoryAddr = decoded;
-    }
+    const latestHex = await queuedRpcPost<string>('eth_blockNumber', []);
+    if (!latestHex || !/^0x[0-9a-fA-F]+$/.test(latestHex)) return null;
+    const latest = BigInt(latestHex);
 
-    const pairs: Array<[`0x${string}`, `0x${string}`]> = [
-      [baseToken, quoteToken],
-      [quoteToken, baseToken],
-    ];
-
-    const isValidPool = (addr: `0x${string}` | null): addr is `0x${string}` =>
-      Boolean(addr && /^0x[0-9a-f]{40}$/.test(addr) && !exclude.has(addr.toLowerCase()));
-
-    // Fast wave 1: 2-arg pair getters + getPools(address,address) dynamic array getter
-    const pairCalls: Array<Promise<{ kind: 'single' | 'array'; hex: string }>> = [];
-    for (const [a, b] of pairs) {
-      const ab = `${padAddrWord(a)}${padAddrWord(b)}`;
-      for (const s of FACTORY_PAIR_GETTER_SELECTORS) {
-        pairCalls.push(
-          ethCall(factoryAddr, `${s}${ab}` as `0x${string}`, undefined, true).then((hex) => ({
-            kind: 'single' as const,
-            hex,
-          })),
-        );
+    const scanRange = async (fromBlock: bigint, toBlock: bigint) => {
+      const logs = await queuedRpcPost<Array<LogLike & { blockNumber?: string }>>('eth_getLogs', [
+        {
+          address: AMMORA_GIWA_CLV3_FACTORY,
+          topics: [CLV3_POOL_CREATED_TOPIC0],
+          fromBlock: `0x${fromBlock.toString(16)}`,
+          toBlock: `0x${toBlock.toString(16)}`,
+        },
+      ]);
+      if (Array.isArray(logs) && logs.length > 0) {
+        indexClv3PoolCreatedLogs(logs);
       }
-      pairCalls.push(
-        ethCall(factoryAddr, `${FACTORY_GET_POOLS_ARRAY_SELECTOR}${ab}` as `0x${string}`, undefined, true).then(
-          (hex) => ({ kind: 'array' as const, hex }),
-        ),
-      );
-    }
+    };
 
-    const pairSettled = await Promise.allSettled(pairCalls);
-    for (const res of pairSettled) {
-      if (res.status !== 'fulfilled') continue;
-      const { kind, hex } = res.value;
-      if (!hex || hex === '0x') continue;
-      const candidate =
-        kind === 'array'
-          ? decodeFirstAddressFromDynamicArray(hex)
-          : hex.length >= 66
-            ? (decodeAddress(hex).toLowerCase() as `0x${string}`)
-            : null;
-      if (isValidPool(candidate)) return candidate;
-    }
-
-    // Fast wave 2: 3-arg fee-tier getters with standard Uniswap V3/CL-V3 fees (100, 500, 3000, 10000)
-    const feeCalls: Array<Promise<string>> = [];
-    for (const s of FACTORY_FEE_GETTER_SELECTORS) {
-      for (const [a, b] of pairs) {
-        const ab = `${padAddrWord(a)}${padAddrWord(b)}`;
-        for (const fee of COMMON_CLV3_FEES) {
-          feeCalls.push(ethCall(factoryAddr, `${s}${ab}${padUint256Word(fee)}` as `0x${string}`, undefined, true));
+    // 1. Scan newest blocks above lastScannedBlock in safe 50k chunks
+    if (clv3IndexLastScanned > 0n && clv3IndexLastScanned < latest) {
+      let curTo = latest;
+      const floor = clv3IndexLastScanned + 1n;
+      while (curTo >= floor) {
+        const curFrom = curTo - SAFE_LOG_CHUNK_BLOCKS > floor ? curTo - SAFE_LOG_CHUNK_BLOCKS : floor;
+        try {
+          await scanRange(curFrom, curTo);
+        } catch {
+          // continue scanning remaining chunks
         }
+        if (curFrom === 0n) break;
+        curTo = curFrom - 1n;
       }
+      clv3IndexLastScanned = latest;
+      saveClv3PoolIndexToStorage();
+      const freshHit = pickCached();
+      if (freshHit) return freshHit;
     }
 
-    const feeSettled = await Promise.allSettled(feeCalls);
-    for (const res of feeSettled) {
-      if (res.status !== 'fulfilled') continue;
-      const hex = res.value;
-      if (!hex || hex === '0x' || hex.length < 66) continue;
-      const candidate = decodeAddress(hex).toLowerCase() as `0x${string}`;
-      if (isValidPool(candidate)) return candidate;
+    // 2. Scan backward from oldestScannedBlock (or latest) in safe 50k chunks up to 500k blocks
+    const startTo = clv3IndexOldestScanned > 0n ? clv3IndexOldestScanned - 1n : latest;
+    const floor = latest > FACTORY_INDEX_MAX_LOOKBACK_BLOCKS ? latest - FACTORY_INDEX_MAX_LOOKBACK_BLOCKS : 0n;
+    let curTo = startTo;
+    while (curTo > floor) {
+      const curFrom = curTo - SAFE_LOG_CHUNK_BLOCKS > floor ? curTo - SAFE_LOG_CHUNK_BLOCKS : floor;
+      try {
+        await scanRange(curFrom, curTo);
+        if (latest > clv3IndexLastScanned) clv3IndexLastScanned = latest;
+        if (clv3IndexOldestScanned === 0n || curFrom < clv3IndexOldestScanned) {
+          clv3IndexOldestScanned = curFrom;
+        }
+        const hit = pickCached();
+        if (hit) {
+          saveClv3PoolIndexToStorage();
+          return hit;
+        }
+      } catch {
+        // continue scanning older chunks if one window fails
+      }
+      if (curFrom === 0n) break;
+      curTo = curFrom - 1n;
     }
+    saveClv3PoolIndexToStorage();
   } catch {
-    // non-fatal, fall through to chunked log scanning
+    // non-fatal, fall through to remaining fallbacks
   }
-  return null;
+  return pickCached();
 }
 
 async function fetchLogsChunked(
@@ -417,6 +485,7 @@ async function resolveGraduatedPoolAddress(
     quoteToken.toLowerCase(),
     AMMORA_GIWA_ALMM_POSITION_MANAGER.toLowerCase(),
     AMMORA_GIWA_CLV3_POSITION_MANAGER.toLowerCase(),
+    AMMORA_GIWA_CLV3_FACTORY.toLowerCase(),
     AMMORA_V4_GRADUATION_ADAPTER.toLowerCase(),
   ]);
 
@@ -460,22 +529,13 @@ async function resolveGraduatedPoolAddress(
   }
 
   if (factoryPool) {
-    try {
-      const code = await queuedRpcPost<string>('eth_getCode', [factoryPool, 'latest']);
-      if (code && code !== '0x' && code.length > 10) {
-        return {
-          pool: factoryPool,
-          managerKind: 'clv3',
-          activeBinId: null,
-          source: 'CL-V3 factory()',
-        };
-      }
-    } catch {
+    const valid = await verifyClv3IsPool(factoryPool);
+    if (valid) {
       return {
         pool: factoryPool,
         managerKind: 'clv3',
         activeBinId: null,
-        source: 'CL-V3 factory()',
+        source: 'ARLConcentratedFactoryV4 PoolCreated',
       };
     }
   }
