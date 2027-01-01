@@ -159,6 +159,7 @@ export function CurveSwapPanel({
   const [allowanceRaw, setAllowanceRaw] = useState<bigint | null>(null);
 
   const [showManualWrap, setShowManualWrap] = useState(false);
+  const [showCustomCurveInput, setShowCustomCurveInput] = useState(false);
   const [busy, setBusy] = useState(false);
   const [txStep, setTxStep] = useState<'idle' | 'wrapping' | 'approving' | 'swapping'>('idle');
   const [txStepLabel, setTxStepLabel] = useState<string | null>(null);
@@ -1220,135 +1221,16 @@ export function CurveSwapPanel({
         </div>
       )}
 
-      <div className="space-y-2.5">
-        <div className="flex items-end gap-2.5">
-          <label className="min-w-0 flex-1 space-y-1.5">
-            <span className="text-xs font-medium text-graphite-600">{t.swap.selectCurveLabel}</span>
-            <select
-              value={
-                dropdownCurves.some((c) => c.curveAddress.toLowerCase() === curveInput.trim().toLowerCase())
-                  ? curveInput.trim()
-                  : ''
-              }
-              onChange={(e) => {
-                if (e.target.value) {
-                  setCurveInput(e.target.value);
-                  setActivePresetPct(null);
-                  setQuoteResult(null);
-                  setAllowanceRaw(null);
-                  setErrorMsg(null);
-                  setStatusMsg(null);
-                }
-              }}
-              className="min-h-[42px] w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 font-mono text-xs text-graphite-900 focus:border-accent-600 focus:outline-none"
-            >
-              {dropdownCurves.length === 0 ? (
-                <option value="">{discovering ? (isRu ? 'Поиск активных кривых…' : 'Discovering live launches…') : (isRu ? 'Активных кривых пока нет' : 'No active curves found yet')}</option>
-              ) : (
-                <option value="">{isRu ? 'Выберите активную кривую…' : 'Choose an active curve…'}</option>
-              )}
-              {dropdownCurves.map((c) => (
-                <option key={c.curveAddress} value={c.curveAddress}>
-                  {c.symbol} — {shortAddress(c.curveAddress)}
-                  {c.status ? ` [${curveStatusLabel(c.status)}]` : ''}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button
-            type="button"
-            disabled={discovering}
-            onClick={() => void runDiscovery(true)}
-            title="Rescan GIWA Sepolia factory logs"
-            className="inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-lg border border-graphite-100 bg-canvas px-3.5 text-xs font-medium text-graphite-700 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${discovering ? 'animate-spin' : ''}`} />
-            {t.swap.refreshBtn}
-          </button>
-        </div>
-
-        <label className="block space-y-1.5">
-          <span className="text-xs font-medium text-graphite-600">{t.swap.customCurveLabel}</span>
-          <input
-            type="text"
-            dir="ltr"
-            value={curveInput}
-            onChange={(e) => {
-              setCurveInput(e.target.value);
-              setActivePresetPct(null);
-              setQuoteResult(null);
-              setAllowanceRaw(null);
-              setErrorMsg(null);
-              setStatusMsg(null);
-            }}
-            placeholder={t.swap.customCurvePlaceholder}
-            className="min-h-[42px] w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 font-mono text-xs text-graphite-900 focus:border-accent-600 focus:outline-none"
-          />
-        </label>
-
-        {checkingCurve && (
-          <p className="text-[11px] text-graphite-500">Verifying bonding curve contract on GIWA Sepolia...</p>
-        )}
-
-        {!checkingCurve && curveCheckError && (
-          <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
-            {curveCheckError}
-          </div>
-        )}
-
-        {curveInfo && (
-          <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 text-[11px] text-graphite-800">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1 font-medium text-emerald-800">
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                {t.swap.statusLabel}: {curveInfo.status === 3 ? t.status.migrated : curveInfo.status === 2 ? t.status.ready : t.status.active} ({curveInfo.status})
-              </span>
-              <a
-                href={getExplorerAddressUrl(curveInfo.baseToken)}
-                target="_blank"
-                rel="noreferrer"
-                dir="ltr"
-                className="font-mono text-[10px] text-accent-600 hover:underline"
-              >
-                {curveInfo.baseSymbol}: {shortAddress(curveInfo.baseToken)}
-              </a>
-            </div>
-            <div className="font-mono text-[11px]">
-              <span>
-                {t.swap.reserveThreshold}:{' '}
-                <strong>
-                  {formatUnits(curveInfo.quoteReserve, 18, 18)} /{' '}
-                  {formatUnits(curveInfo.migrationQuoteThreshold, 18, 18)} WETH
-                </strong>
-              </span>
-            </div>
-            {side === 'buy' && curveInfo.status === 1 && remainingBuyWei > 0n && (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-emerald-500/30 pt-2">
-                <span className="font-mono text-[11px] font-medium tabular-nums text-graphite-900">
-                  {t.swap.maxBuyLabel}:{' '}
-                  <strong dir="ltr" className="font-semibold text-emerald-700">
-                    {grossMaxBuyStr} WETH
-                  </strong>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleBuyPreset(100)}
-                  className="rounded-md border border-emerald-400/60 bg-emerald-600 px-2.5 py-1 font-sans text-[10px] font-semibold text-white transition hover:bg-emerald-500"
-                >
-                  {t.swap.setMaxBtn}
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
       <div className={`grid grid-cols-2 rounded-lg bg-canvas p-1 font-medium ${isWide ? 'gap-1.5 text-sm' : ''}`}>
         <button
           type="button"
           onClick={() => handleSwitchSide('buy')}
-          className={`rounded-md py-1.5 transition ${
-            side === 'buy' ? (isWide ? 'bg-emerald-600 text-white shadow-sm' : 'bg-surface text-accent-600 shadow-sm') : 'text-graphite-500 hover:text-graphite-800'
+          className={`rounded-md py-2 transition ${
+            side === 'buy'
+              ? isWide
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'bg-emerald-600/90 text-white shadow-sm'
+              : 'text-graphite-500 hover:text-graphite-800'
           }`}
         >
           {isRu ? `Купить (WETH → ${baseSymbol})` : `Buy (WETH → ${baseSymbol})`}
@@ -1356,8 +1238,12 @@ export function CurveSwapPanel({
         <button
           type="button"
           onClick={() => handleSwitchSide('sell')}
-          className={`rounded-md py-1.5 transition ${
-            side === 'sell' ? (isWide ? 'bg-rose-600 text-white shadow-sm' : 'bg-surface text-graphite-900 shadow-sm') : 'text-graphite-500 hover:text-graphite-800'
+          className={`rounded-md py-2 transition ${
+            side === 'sell'
+              ? isWide
+                ? 'bg-rose-600 text-white shadow-sm'
+                : 'bg-rose-600/90 text-white shadow-sm'
+              : 'text-graphite-500 hover:text-graphite-800'
           }`}
         >
           {isRu ? `Продать (${baseSymbol} → WETH)` : `Sell (${baseSymbol} → WETH)`}
@@ -1379,7 +1265,7 @@ export function CurveSwapPanel({
                 setAmountInput(e.target.value);
                 setQuoteResult(null);
               }}
-              className="w-full rounded-lg border border-graphite-100 bg-canvas px-2.5 py-1.5 font-mono text-graphite-900 focus:border-accent-600 focus:outline-none"
+              className="w-full rounded-lg border border-graphite-100 bg-canvas px-2.5 py-2 font-mono text-sm text-graphite-900 focus:border-accent-600 focus:outline-none"
             />
           </label>
           <label className="space-y-1">
@@ -1388,7 +1274,7 @@ export function CurveSwapPanel({
               type="number"
               value={slippageBps}
               onChange={(e) => setSlippageBps(e.target.value)}
-              className="w-full rounded-lg border border-graphite-100 bg-canvas px-2.5 py-1.5 font-mono text-graphite-900 focus:border-accent-600 focus:outline-none"
+              className="w-full rounded-lg border border-graphite-100 bg-canvas px-2.5 py-2 font-mono text-sm text-graphite-900 focus:border-accent-600 focus:outline-none"
             />
           </label>
         </div>
@@ -1503,7 +1389,7 @@ export function CurveSwapPanel({
               type="button"
               disabled={busy || quoting || !curveInfo}
               onClick={() => void handleQuote()}
-              className="inline-flex items-center justify-center gap-1 rounded-lg border border-graphite-100 bg-canvas px-3.5 py-2 font-medium text-graphite-800 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
+              className="inline-flex items-center justify-center gap-1 rounded-lg border border-graphite-100 bg-canvas px-3.5 py-2.5 font-medium text-graphite-800 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${quoting ? 'animate-spin' : ''}`} />
               {t.swap.quoteBtn}
@@ -1512,7 +1398,7 @@ export function CurveSwapPanel({
               type="button"
               disabled={busy || !address || !isOnGiwaSepolia || !curveInfo}
               onClick={() => void handleSwap()}
-              className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 font-medium text-white transition disabled:cursor-not-allowed disabled:bg-graphite-300 ${
+              className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2.5 font-semibold text-white transition disabled:cursor-not-allowed disabled:bg-graphite-300 ${
                 (needsApproval || canAutoWrap) && txStep === 'idle'
                   ? 'bg-accent-600 hover:bg-accent-500 ring-1 ring-amber-400/50'
                   : 'bg-accent-600 hover:bg-accent-500'
@@ -1527,50 +1413,6 @@ export function CurveSwapPanel({
           )}
         </div>
       )}
-
-      {/* Collapsed manual Wrap / Unwrap ETH <-> WETH (buying auto-wraps automatically) */}
-      <div className="border-t border-graphite-100 pt-3">
-        <button
-          type="button"
-          onClick={() => setShowManualWrap((prev) => !prev)}
-          className="inline-flex items-center gap-1 text-[11px] font-medium text-graphite-500 hover:text-accent-600"
-        >
-          {showManualWrap ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-          {t.swap.manualWrapLabel}
-        </button>
-
-        {showManualWrap && (
-          <div className="mt-2.5 space-y-1.5">
-            <div className="flex flex-wrap gap-2">
-              <input
-                type="text"
-                value={wrapAmountInput}
-                onChange={(e) => setWrapAmountInput(e.target.value)}
-                className="min-w-[110px] flex-1 rounded-lg border border-graphite-100 bg-canvas px-2.5 py-1.5 font-mono text-graphite-900"
-              />
-              <button
-                type="button"
-                disabled={busy || !address || !isOnGiwaSepolia}
-                onClick={() => void handleWrapEth()}
-                className="shrink-0 rounded-lg border border-graphite-100 bg-canvas px-3 py-1.5 font-medium text-graphite-800 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
-              >
-                Wrap ETH → WETH
-              </button>
-              <button
-                type="button"
-                disabled={busy || !address || !isOnGiwaSepolia}
-                onClick={() => void handleUnwrapWeth()}
-                className="shrink-0 rounded-lg border border-graphite-100 bg-canvas px-3 py-1.5 font-medium text-graphite-800 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
-              >
-                Unwrap WETH → ETH
-              </button>
-            </div>
-            <div dir="ltr" className="font-mono text-[10px] text-graphite-500">
-              WETH: {shortAddress(GIWA_WETH_ADDRESS)}
-            </div>
-          </div>
-        )}
-      </div>
 
       {quoteResult && (
         <div className="rounded-lg border border-graphite-100 bg-canvas p-2.5 font-mono text-[10px] text-graphite-700">
@@ -1636,6 +1478,183 @@ export function CurveSwapPanel({
           View tx {shortAddress(txHash)} <ExternalLink className="h-3 w-3" />
         </a>
       )}
+
+      {/* Token / Curve selector & advanced details below the primary trade form */}
+      <div className="space-y-3 border-t border-graphite-100 pt-4">
+        <div className="flex items-end gap-2.5">
+          <label className="min-w-0 flex-1 space-y-1.5">
+            <span className="text-xs font-semibold text-graphite-700">{t.swap.selectCurveLabel}</span>
+            <select
+              value={
+                dropdownCurves.some((c) => c.curveAddress.toLowerCase() === curveInput.trim().toLowerCase())
+                  ? curveInput.trim()
+                  : ''
+              }
+              onChange={(e) => {
+                if (e.target.value) {
+                  setCurveInput(e.target.value);
+                  setActivePresetPct(null);
+                  setQuoteResult(null);
+                  setAllowanceRaw(null);
+                  setErrorMsg(null);
+                  setStatusMsg(null);
+                }
+              }}
+              className="min-h-[46px] w-full rounded-lg border border-accent-500/60 bg-accent-500/5 px-4 py-2.5 font-mono text-sm font-medium text-graphite-900 ring-1 ring-accent-500/20 transition focus:border-accent-500 focus:outline-none focus:ring-2 focus:ring-accent-500/30 sm:text-base"
+            >
+              {dropdownCurves.length === 0 ? (
+                <option value="">{discovering ? (isRu ? 'Поиск активных кривых…' : 'Discovering live launches…') : (isRu ? 'Активных кривых пока нет' : 'No active curves found yet')}</option>
+              ) : (
+                <option value="">{isRu ? 'Выберите активную кривую…' : 'Choose an active curve…'}</option>
+              )}
+              {dropdownCurves.map((c) => (
+                <option key={c.curveAddress} value={c.curveAddress}>
+                  {c.symbol} — {shortAddress(c.curveAddress)}
+                  {c.status ? ` [${curveStatusLabel(c.status)}]` : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            disabled={discovering}
+            onClick={() => void runDiscovery(true)}
+            title="Rescan GIWA Sepolia factory logs"
+            className="inline-flex min-h-[46px] shrink-0 items-center gap-1.5 rounded-lg border border-graphite-100 bg-canvas px-3.5 text-xs font-medium text-graphite-700 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${discovering ? 'animate-spin' : ''}`} />
+            {t.swap.refreshBtn}
+          </button>
+        </div>
+
+        <div>
+          <button
+            type="button"
+            onClick={() => setShowCustomCurveInput((prev) => !prev)}
+            className="inline-flex items-center gap-1 text-[11px] font-medium text-graphite-500 hover:text-accent-600"
+          >
+            {showCustomCurveInput ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+            {t.swap.customCurveLabel}
+          </button>
+          {showCustomCurveInput && (
+            <input
+              type="text"
+              dir="ltr"
+              value={curveInput}
+              onChange={(e) => {
+                setCurveInput(e.target.value);
+                setActivePresetPct(null);
+                setQuoteResult(null);
+                setAllowanceRaw(null);
+                setErrorMsg(null);
+                setStatusMsg(null);
+              }}
+              placeholder={t.swap.customCurvePlaceholder}
+              className="mt-1.5 min-h-[42px] w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 font-mono text-xs text-graphite-900 focus:border-accent-600 focus:outline-none"
+            />
+          )}
+        </div>
+
+        {checkingCurve && (
+          <p className="text-[11px] text-graphite-500">Verifying bonding curve contract on GIWA Sepolia...</p>
+        )}
+
+        {!checkingCurve && curveCheckError && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
+            {curveCheckError}
+          </div>
+        )}
+
+        {curveInfo && (
+          <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 text-[11px] text-graphite-800">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 font-medium text-emerald-800">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                {t.swap.statusLabel}: {curveInfo.status === 3 ? t.status.migrated : curveInfo.status === 2 ? t.status.ready : t.status.active} ({curveInfo.status})
+              </span>
+              <a
+                href={getExplorerAddressUrl(curveInfo.baseToken)}
+                target="_blank"
+                rel="noreferrer"
+                dir="ltr"
+                className="font-mono text-[10px] text-accent-600 hover:underline"
+              >
+                {curveInfo.baseSymbol}: {shortAddress(curveInfo.baseToken)}
+              </a>
+            </div>
+            <div className="font-mono text-[11px]">
+              <span>
+                {t.swap.reserveThreshold}:{' '}
+                <strong>
+                  {formatUnits(curveInfo.quoteReserve, 18, 18)} /{' '}
+                  {formatUnits(curveInfo.migrationQuoteThreshold, 18, 18)} WETH
+                </strong>
+              </span>
+            </div>
+            {side === 'buy' && curveInfo.status === 1 && remainingBuyWei > 0n && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-emerald-500/30 pt-2">
+                <span className="font-mono text-[11px] font-medium tabular-nums text-graphite-900">
+                  {t.swap.maxBuyLabel}:{' '}
+                  <strong dir="ltr" className="font-semibold text-emerald-700">
+                    {grossMaxBuyStr} WETH
+                  </strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleBuyPreset(100)}
+                  className="rounded-md border border-emerald-400/60 bg-emerald-600 px-2.5 py-1 font-sans text-[10px] font-semibold text-white transition hover:bg-emerald-500"
+                >
+                  {t.swap.setMaxBtn}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Collapsed manual Wrap / Unwrap ETH <-> WETH (buying auto-wraps automatically) */}
+        <div className="border-t border-graphite-100 pt-3">
+          <button
+            type="button"
+            onClick={() => setShowManualWrap((prev) => !prev)}
+            className="inline-flex items-center gap-1 text-[11px] font-medium text-graphite-500 hover:text-accent-600"
+          >
+            {showManualWrap ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+            {t.swap.manualWrapLabel}
+          </button>
+
+          {showManualWrap && (
+            <div className="mt-2.5 space-y-1.5">
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  value={wrapAmountInput}
+                  onChange={(e) => setWrapAmountInput(e.target.value)}
+                  className="min-w-[110px] flex-1 rounded-lg border border-graphite-100 bg-canvas px-2.5 py-1.5 font-mono text-graphite-900"
+                />
+                <button
+                  type="button"
+                  disabled={busy || !address || !isOnGiwaSepolia}
+                  onClick={() => void handleWrapEth()}
+                  className="shrink-0 rounded-lg border border-graphite-100 bg-canvas px-3 py-1.5 font-medium text-graphite-800 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
+                >
+                  Wrap ETH → WETH
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || !address || !isOnGiwaSepolia}
+                  onClick={() => void handleUnwrapWeth()}
+                  className="shrink-0 rounded-lg border border-graphite-100 bg-canvas px-3 py-1.5 font-medium text-graphite-800 hover:border-accent-600 hover:text-accent-600 disabled:opacity-50"
+                >
+                  Unwrap WETH → ETH
+                </button>
+              </div>
+              <div dir="ltr" className="font-mono text-[10px] text-graphite-500">
+                WETH: {shortAddress(GIWA_WETH_ADDRESS)}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
     </section>
   );
 }

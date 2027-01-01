@@ -64,6 +64,7 @@ import {
 import {
   discoverGiwaLaunches,
   getDiscoverySnapshot,
+  seedDiscoveryLaunches,
   subscribeDiscoveryState,
   type DiscoveredLaunch,
 } from '@/lib/discover-giwa-launches';
@@ -1787,7 +1788,23 @@ function LiquidityContent() {
       setCurveInput(initialCurve);
       void loadCurveStatus(initialCurve);
     }
+    // Cold-tab fast path: hydrate immediately from CDN-cached /api/launches (no ?fresh=1)
+    // so /liquidity populates all Ready Pools & Upcoming Curves in <200ms even without SSR seed.
+    let cancelled = false;
+    void fetch('/api/launches')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json: { launches?: DiscoveredLaunch[] } | null) => {
+        if (!cancelled && json && Array.isArray(json.launches) && json.launches.length > 0) {
+          seedDiscoveryLaunches(json.launches);
+        }
+      })
+      .catch(() => {
+        // non-fatal: discoverGiwaLaunches handles fallback cleanly
+      });
     void runDiscovery(false);
+    return () => {
+      cancelled = true;
+    };
   }, [initialCurve, loadCurveStatus, runDiscovery]);
 
   // Auto-select the first Ready Pool whenever pools stream in if nothing is manually selected yet

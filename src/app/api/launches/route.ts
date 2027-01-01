@@ -48,7 +48,7 @@ const LOG_SCAN_BUDGET_MS = 4_000;
 const TOTAL_SCAN_BUDGET_MS = 8_500;
 const IMAGE_RESOLUTION_BUDGET_MS = 1_500;
 const TIP_OVERLAP_BLOCKS = 64n;
-const SUPABASE_TIMEOUT_MS = 2_500;
+const SUPABASE_TIMEOUT_MS = 8_000;
 
 function hydrateMemoryFromLaunches(launches: ReadonlyArray<DiscoveredLaunch>): CachedResponse {
   let maxBlock = 0n;
@@ -681,8 +681,12 @@ export async function GET(request: Request) {
     }
   }
 
-  // For ?backfill=1 on a cold container, seed memory from Supabase first so we only verify missing curves.
-  if (isBackfill && cachedMap.size === 0 && getSupabaseConfig()) {
+  // For ?backfill=1 or ?fresh=1 on a cold/partial container, seed memory from Supabase first
+  // so Refresh never returns a tiny partial RPC slice instead of the full persisted catalog.
+  if (
+    (isBackfill || (bypassCache && cachedMap.size < MIN_EXPECTED_CURVES_FOR_INCREMENTAL)) &&
+    getSupabaseConfig()
+  ) {
     const dbRows = await readLaunchesFromSupabaseServer(SUPABASE_TIMEOUT_MS, { noStore: true });
     if (dbRows.length > 0) {
       hydrateMemoryFromLaunches(dbRows);
@@ -709,7 +713,10 @@ export async function GET(request: Request) {
     }
     const refreshPromise = scanLaunchesServer(useIncremental, backfillTarget)
       .then((fresh) => {
-        if (fresh.launches.length > 0) {
+        if (
+          fresh.launches.length > 0 &&
+          (!cachedPayload || fresh.launches.length >= cachedPayload.launches.length)
+        ) {
           cachedPayload = fresh;
           cachedAt = Date.now();
         }

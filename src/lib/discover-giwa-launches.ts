@@ -971,6 +971,19 @@ export async function discoverGiwaLaunches(options?: {
         loading: false,
         error: null,
       });
+      // If cached snapshot looks partial (e.g., from a cold-start RPC fallback),
+      // silently hydrate the full catalog from CDN-cached /api/launches in the background.
+      if (cached.launches.length < 100 && !inFlightDiscovery) {
+        void fetchServerCachedLaunches(false).then((serverCached) => {
+          if (serverCached && serverCached.launches.length > 0) {
+            seedDiscoveryLaunches(serverCached.launches);
+            writeLocalCache({
+              fetchedAt: serverCached.fetchedAt,
+              launches: mergeLaunches(currentSnapshot.launches, serverCached.launches),
+            });
+          }
+        });
+      }
       return cached.launches;
     }
   }
