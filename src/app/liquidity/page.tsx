@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  Loader2,
   RefreshCw,
   ShieldAlert,
   Sparkles,
@@ -2440,21 +2441,40 @@ function LiquidityContent() {
                 </div>
 
                 {addMode === 'create' ? (
-                  <label className="block space-y-1.5">
+                  <label className="block space-y-2">
                     <span className="text-xs font-medium text-graphite-700">Graduated Pool Address</span>
-                    <input
-                      type="text"
-                      dir="ltr"
-                      value={poolAddress}
-                      onChange={(e) => setPoolAddress(e.target.value)}
-                      placeholder={`0x... ${poolManagerKind === 'clv3' ? 'CL-V3' : 'ALMM'} pool address`}
-                      className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 font-mono text-xs sm:text-sm text-graphite-900"
-                    />
+                    <div className="relative">
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={poolAddress}
+                        onChange={(e) => setPoolAddress(e.target.value)}
+                        placeholder={
+                          resolvingPool
+                            ? 'Searching pool contract…'
+                            : `0x... ${poolManagerKind === 'clv3' ? 'CL-V3' : 'ALMM'} pool address`
+                        }
+                        className={`w-full rounded-lg border bg-canvas px-3 py-2.5 font-mono text-xs sm:text-sm text-graphite-900 transition ${
+                          resolvingPool
+                            ? 'border-accent-500/60 pr-10'
+                            : 'border-graphite-100'
+                        }`}
+                      />
+                      {resolvingPool && (
+                        <Loader2
+                          aria-hidden="true"
+                          className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-accent-500"
+                        />
+                      )}
+                    </div>
                     {resolvingPool ? (
-                      <p className="inline-flex items-center gap-1.5 text-[11px] font-medium text-accent-600">
-                        <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-accent-500" />
-                        Searching pool contract…
-                      </p>
+                      <div
+                        role="status"
+                        className="flex items-center gap-2.5 rounded-lg border border-accent-500/30 bg-accent-50 px-3.5 py-2.5 text-sm font-medium text-accent-600"
+                      >
+                        <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                        <span>Searching pool contract…</span>
+                      </div>
                     ) : poolResolveNote ? (
                       <p
                         className={`text-[11px] ${
