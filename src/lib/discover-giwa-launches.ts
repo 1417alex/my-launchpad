@@ -47,7 +47,7 @@ const CREATOR_CHUNK_SIZE = 50_000n;
 const MID_FALLBACK_CHUNK_SIZE = 10_000n;
 const PRIMARY_CHUNK_SIZE = 10_000n;
 const FALLBACK_CHUNK_SIZE = 2_500n;
-const MAX_DISCOVERED_CURVES = 500;
+const MAX_DISCOVERED_CURVES = 100;
 const MAX_CONSECUTIVE_CHUNK_FAILURES = 3;
 
 export interface DiscoveredLaunch {
@@ -769,17 +769,17 @@ async function runDiscoveryScan(
     return null;
   });
 
-  // Give /api/launches (Supabase) a 10s head start before firing browser RPC log scans
+  // Give /api/launches (Supabase) a 3.5s head start before firing browser RPC log scans
   // so both warm AND cold-start Supabase responses return the full catalog cleanly.
   await Promise.race([
     serverPromise.catch(() => null),
-    new Promise<void>((resolve) => setTimeout(resolve, 10_000)),
+    new Promise<void>((resolve) => setTimeout(resolve, 3_500)),
   ]);
   if (serverSucceeded || (!force && currentSnapshot.launches.length > 0)) {
     return mergeLaunches(currentSnapshot.launches, Array.from(discoveredMap.values()));
   }
 
-  // Fallback: start client discovery only when store is genuinely empty and /api/launches didn't respond within 10s (serverPromise continues merging in background)
+  // Fallback: start client discovery only when store is genuinely empty and /api/launches didn't respond within 3.5s (serverPromise continues merging in background)
   const latestHex = await queuedRpcPost<string>('eth_blockNumber', [], rpcUrl).catch(() => null);
   if (!latestHex || !/^0x[0-9a-fA-F]+$/.test(latestHex)) {
     const serverRes = await serverPromise;

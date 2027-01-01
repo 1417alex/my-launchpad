@@ -72,7 +72,9 @@ export function rowToDiscoveredLaunch(row: SupabaseLaunchRow): DiscoveredLaunch 
     ...(row.config_id !== null && row.config_id !== undefined && row.config_id !== ''
       ? { configId: String(row.config_id) }
       : {}),
-    ...(row.metadata_uri ? { metadataURI: row.metadata_uri } : {}),
+    ...(row.metadata_uri && row.metadata_uri.length <= 512 && !row.metadata_uri.toLowerCase().includes('base64,')
+      ? { metadataURI: row.metadata_uri }
+      : {}),
     ...(row.image_url ? { imageUrl: row.image_url } : {}),
   };
 }
@@ -119,11 +121,25 @@ export async function readLaunchesFromSupabaseServer(
     };
     const selectCols =
       'curve_address,token_address,symbol,name,decimals,status,quote_reserve,migration_quote_threshold,progress_bps,block_number,creator,config_id,image_url';
-    const res = await fetch(
+    let res = await fetch(
       `${cfg.url}/rest/v1/launches?select=${selectCols}&order=block_number.desc&limit=500`,
       fetchInit,
     );
-    if (!res.ok) return [];
+    // Bulletproof fallback: if a live table differs in optional columns (HTTP 400),
+    // fall back to select=* and drop bloated metadata_uri immediately in JS.
+    if (!res.ok && res.status === 400) {
+      console.warn(
+        `[supabase-launches] Explicit selectCols returned HTTP ${res.status}; falling back to select=*`,
+      );
+      res = await fetch(
+        `${cfg.url}/rest/v1/launches?select=*&order=block_number.desc&limit=500`,
+        fetchInit,
+      );
+    }
+    if (!res.ok) {
+      console.warn(`[supabase-launches] readLaunches failed with HTTP ${res.status}`);
+      return [];
+    }
     const json = (await res.json()) as unknown;
     if (!Array.isArray(json)) return [];
     const out: DiscoveredLaunch[] = [];
