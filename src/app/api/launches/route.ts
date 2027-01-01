@@ -42,12 +42,14 @@ const PRIMARY_CHUNK = 50_000n;
 const MID_FALLBACK_CHUNK = 10_000n;
 const MIN_FALLBACK_CHUNK = 2_500n;
 const MAX_OTHER_CURVES = 100;
-const MIN_EXPECTED_CURVES_FOR_INCREMENTAL = 60;
+const MIN_EXPECTED_CURVES_FOR_INCREMENTAL = 120;
 const VERIFY_CONCURRENCY = 10;
 const RPC_TIMEOUT_MS = 4_500;
 const LOG_CONCURRENCY = 4;
 const LOG_SCAN_BUDGET_MS = 4_000;
+const BACKFILL_LOG_SCAN_BUDGET_MS = 6_500;
 const TOTAL_SCAN_BUDGET_MS = 8_500;
+const BACKFILL_TOTAL_SCAN_BUDGET_MS = 12_000;
 const IMAGE_RESOLUTION_BUDGET_MS = 1_500;
 const TIP_OVERLAP_BLOCKS = 64n;
 const SUPABASE_TIMEOUT_MS = 5_000;
@@ -112,8 +114,16 @@ interface CachedResponse {
   fetchedAt: number;
   launches: DiscoveredLaunch[];
   libertyCount: number;
+  readyCount?: number;
   needsBackfill?: boolean;
   nextBeforeBlock?: number;
+  backfillScanned?: {
+    from: number;
+    to: number;
+    deepest: number;
+    candidatesAdded: number;
+    newVerified: number;
+  };
   source?: 'cache' | 'supabase' | 'scan';
   durationMs?: number;
 }
@@ -485,8 +495,10 @@ async function scanLaunchesServer(
 ): Promise<CachedResponse> {
   const rpcUrl = process.env.NEXT_PUBLIC_GIWA_SEPOLIA_RPC_URL || GIWA_SEPOLIA_RPC_URL;
   const startedAt = Date.now();
-  const logDeadline = startedAt + LOG_SCAN_BUDGET_MS;
-  const totalDeadline = startedAt + TOTAL_SCAN_BUDGET_MS;
+  const isBackfillSlice = backfillBeforeBlock !== null && backfillBeforeBlock > 0n;
+  const logDeadline = startedAt + (isBackfillSlice ? BACKFILL_LOG_SCAN_BUDGET_MS : LOG_SCAN_BUDGET_MS);
+  const totalDeadline = startedAt + (isBackfillSlice ? BACKFILL_TOTAL_SCAN_BUDGET_MS : TOTAL_SCAN_BUDGET_MS);
+  const preVerifyCount = cachedMap.size;
 
   const latestHex = await rpcPost<string>('eth_blockNumber', [], rpcUrl);
   if (!latestHex || !/^0x[0-9a-fA-F]+$/.test(latestHex)) {
@@ -498,15 +510,20 @@ async function scanLaunchesServer(
 
   // Step 1: Log discovery first
   // - If backfillBeforeBlock is supplied, walk strictly BACKWARDS into older history
-  //   instead of re-scanning the newest tip blocks every request.
+  //   (not capped by the 400k default floorBlock) instead of re-scanning the tip.
   let sliceDeepest: bigint | null = null;
-  if (backfillBeforeBlock !== null && backfillBeforeBlock > 0n) {
+  let sliceFromVal = 0n;
+  let sliceToVal = 0n;
+  let sliceCandidatesAdded = 0;
+  if (isBackfillSlice) {
     const sliceTo = backfillBeforeBlock < latestBlock ? backfillBeforeBlock : latestBlock;
-    const rawFrom = sliceTo > BACKFILL_SLICE_BLOCKS ? sliceTo - BACKFILL_SLICE_BLOCKS : 0n;
-    const sliceFrom = rawFrom < floorBlock ? floorBlock : rawFrom;
+    const sliceFrom = sliceTo > BACKFILL_SLICE_BLOCKS ? sliceTo - BACKFILL_SLICE_BLOCKS : 0n;
+    sliceFromVal = sliceFrom;
+    sliceToVal = sliceTo;
     if (sliceTo >= sliceFrom) {
       const res = await scanBlockRangeLogs(sliceFrom, sliceTo, rpcUrl, factoryLower, logDeadline);
       sliceDeepest = res.deepest;
+      sliceCandidatesAdded = res.added;
       if (deepestScannedBlock === null || res.deepest < deepestScannedBlock) {
         deepestScannedBlock = res.deepest;
       }
@@ -627,20 +644,34 @@ async function scanLaunchesServer(
   }
 
   const needs = computeNeedsBackfill(merged);
+  const readyCount = merged.filter((l) => l.status === 3).length;
   const nextCursor =
     sliceDeepest !== null
-      ? sliceDeepest > floorBlock && sliceDeepest > 1n
+      ? sliceDeepest > 1n
         ? Number(sliceDeepest - 1n)
         : undefined
       : deepestScannedBlock !== null && deepestScannedBlock > floorBlock && deepestScannedBlock > 1n
         ? Number(deepestScannedBlock - 1n)
         : undefined;
+  const newVerified = Math.max(0, cachedMap.size - preVerifyCount);
   return {
     fetchedAt: Date.now(),
     launches: merged,
     libertyCount: libertyVerified.length,
+    readyCount,
     needsBackfill: needs,
-    ...(needs && nextCursor !== undefined ? { nextBeforeBlock: nextCursor } : {}),
+    ...((needs || isBackfillSlice) && nextCursor !== undefined ? { nextBeforeBlock: nextCursor } : {}),
+    ...(isBackfillSlice
+      ? {
+          backfillScanned: {
+            from: Number(sliceFromVal),
+            to: Number(sliceToVal),
+            deepest: Number(sliceDeepest ?? sliceToVal),
+            candidatesAdded: sliceCandidatesAdded,
+            newVerified,
+          },
+        }
+      : {}),
   };
 }
 
