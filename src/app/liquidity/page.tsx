@@ -797,6 +797,19 @@ function writeCachedPositionRefs(userAddress: string, refs: CachedPositionRef[])
   }
 }
 
+function removeCachedPositionRef(userAddress: string, tokenId: string) {
+  if (typeof window === 'undefined' || !tokenId) return;
+  try {
+    const remaining = readCachedPositionRefs(userAddress).filter((r) => r.tokenId !== tokenId);
+    window.localStorage.setItem(
+      `${CLV3_POSITIONS_STORAGE_PREFIX}${userAddress.toLowerCase()}`,
+      JSON.stringify(remaining),
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = window.setTimeout(() => reject(new Error(`${label} timeout`)), ms);
@@ -1125,6 +1138,7 @@ function LiquidityContent() {
   const curveReqIdRef = useRef<number>(0);
   const pairReqIdRef = useRef<number>(0);
   const positionsReqIdRef = useRef<number>(0);
+  const recentlyClosedPositionIdsRef = useRef<Map<string, number>>(new Map());
   const balanceRetryTimerRef = useRef<number | null>(null);
 
   const [curveInput, setCurveInput] = useState(initialCurve);
@@ -1147,6 +1161,7 @@ function LiquidityContent() {
   const [positionId, setPositionId] = useState('');
   const [ownedClv3Positions, setOwnedClv3Positions] = useState<OwnedClv3Position[]>([]);
   const [loadingOwnedPositions, setLoadingOwnedPositions] = useState(false);
+  const [positionsScanCompleted, setPositionsScanCompleted] = useState(false);
   const [positionsDiag, setPositionsDiag] = useState<string | null>(null);
   const [showManualPositionId, setShowManualPositionId] = useState(false);
   const [baseAmountInput, setBaseAmountInput] = useState('');
@@ -1218,10 +1233,24 @@ function LiquidityContent() {
     if (!address || poolManagerKind !== 'clv3') {
       setOwnedClv3Positions([]);
       setLoadingOwnedPositions(false);
+      setPositionsScanCompleted(false);
       return;
     }
+    const getActiveClosedIds = () => {
+      const now = Date.now();
+      const closed = new Set<string>();
+      for (const [idStr, expiresAt] of recentlyClosedPositionIdsRef.current.entries()) {
+        if (expiresAt > now) {
+          closed.add(idStr);
+        } else {
+          recentlyClosedPositionIdsRef.current.delete(idStr);
+        }
+      }
+      return closed;
+    };
+    const closedAtStart = getActiveClosedIds();
     // Optimistically display cached positions in 0ms while live verification runs
-    const cachedRefs = readCachedPositionRefs(address);
+    const cachedRefs = readCachedPositionRefs(address).filter((ref) => !closedAtStart.has(ref.tokenId));
     if (cachedRefs.length > 0 && poolAddress.trim()) {
       const poolLower = poolAddress.trim().toLowerCase();
       const quickList: OwnedClv3Position[] = [];
@@ -1253,9 +1282,12 @@ function LiquidityContent() {
       lastErr: null,
     };
     try {
-      const list = await discoverOwnedClv3Positions(address, poolAddress, extraSeedIds, diag);
+      const rawList = await discoverOwnedClv3Positions(address, poolAddress, extraSeedIds, diag);
       if (reqId !== positionsReqIdRef.current) return;
+      const activeClosed = getActiveClosedIds();
+      const list = rawList.filter((p) => !activeClosed.has(p.tokenId.toString()));
       setOwnedClv3Positions(list);
+      setPositionsScanCompleted(true);
       if (list.length === 0) {
         const balPart = diag.nftBalance !== null ? `NFTs: ${diag.nftBalance}` : 'NFTs: ?';
         const logPart = `logs: ${diag.transferLogs}/${diag.positionCreatedLogs}`;
@@ -1266,9 +1298,11 @@ function LiquidityContent() {
         list.find((p) => p.matchesPool && p.liquidity > 0n) ??
         list.find((p) => p.matchesPool) ??
         list.find((p) => p.liquidity > 0n);
-      if (best) {
-        setPositionId((prev) => (prev.trim() ? prev : best.tokenId.toString()));
-      }
+      setPositionId((prev) => {
+        const trimmed = prev.trim();
+        if (trimmed && !activeClosed.has(trimmed)) return prev;
+        return best ? best.tokenId.toString() : '';
+      });
     } finally {
       if (reqId === positionsReqIdRef.current) setLoadingOwnedPositions(false);
     }
@@ -1317,6 +1351,7 @@ function LiquidityContent() {
     setBaseAllowanceRaw(null);
     setOwnedClv3Positions([]);
     setLoadingOwnedPositions(false);
+    setPositionsScanCompleted(false);
     setPositionId('');
     setShowManualPositionId(false);
     setBaseAmountInput('');
@@ -2162,6 +2197,18 @@ function LiquidityContent() {
         setLiqErrorMsg('Remove liquidity transaction reverted on-chain.');
       } else {
         setLiqStatusMsg('Liquidity removed to your wallet!');
+        if (poolManagerKind === 'clv3' && removePct === 100) {
+          const closedStr = id.toString();
+          recentlyClosedPositionIdsRef.current.set(closedStr, Date.now() + 15_000);
+          removeCachedPositionRef(address, closedStr);
+          const remaining = ownedClv3Positions.filter((p) => p.tokenId.toString() !== closedStr);
+          setOwnedClv3Positions((prev) => prev.filter((p) => p.tokenId.toString() !== closedStr));
+          const nextBest =
+            remaining.find((p) => p.matchesPool && p.liquidity > 0n) ??
+            remaining.find((p) => p.matchesPool) ??
+            remaining.find((p) => p.liquidity > 0n);
+          setPositionId(nextBest ? nextBest.tokenId.toString() : '');
+        }
         triggerPostTxRefresh(snapshot, managerAddr);
       }
     } catch (err) {
@@ -3046,15 +3093,7 @@ function LiquidityContent() {
                       </button>
                     </div>
 
-                    {loadingOwnedPositions ? (
-                      <div
-                        role="status"
-                        className="flex items-center gap-2.5 rounded-lg border border-accent-500/30 bg-accent-50 px-3.5 py-2.5 text-sm font-medium text-accent-600"
-                      >
-                        <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
-                        <span>Searching your positions…</span>
-                      </div>
-                    ) : ownedClv3Positions.length > 0 ? (
+                    {ownedClv3Positions.length > 0 ? (
                       <div className="flex flex-wrap gap-2">
                         {ownedClv3Positions.map((pos) => {
                           const selected = positionId.trim() === pos.tokenId.toString();
@@ -3093,6 +3132,14 @@ function LiquidityContent() {
                             </button>
                           );
                         })}
+                      </div>
+                    ) : loadingOwnedPositions && !positionsScanCompleted ? (
+                      <div
+                        role="status"
+                        className="flex items-center gap-2.5 rounded-lg border border-accent-500/30 bg-accent-50 px-3.5 py-2.5 text-sm font-medium text-accent-600"
+                      >
+                        <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                        <span>Searching your positions…</span>
                       </div>
                     ) : (
                       <div className="rounded-lg border border-graphite-100 bg-canvas px-3.5 py-3 text-xs text-graphite-500">
