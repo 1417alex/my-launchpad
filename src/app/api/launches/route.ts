@@ -12,6 +12,7 @@ import {
 import type { DiscoveredLaunch } from '@/lib/discover-giwa-launches';
 import { decodeAbiStringFromData, resolveImageUrlFromMetadataUri } from '@/lib/token-metadata';
 import {
+  getLastSupabaseError,
   getSupabaseConfig,
   readLaunchesFromSupabaseServer,
   upsertLaunchesToSupabase,
@@ -768,10 +769,12 @@ export async function GET(request: Request) {
         },
       );
     }
+    const supaErr = getLastSupabaseError();
     return NextResponse.json(
       {
         ...sanitizePayload(data),
         source: 'scan',
+        ...(supaErr ? { supabaseError: supaErr } : {}),
         durationMs: Date.now() - reqStart,
       },
       {
@@ -782,9 +785,17 @@ export async function GET(request: Request) {
       },
     );
   } catch {
-    const fallback: CachedResponse & { stale: true } = cachedPayload
+    const supaErr = getLastSupabaseError();
+    const fallback: CachedResponse & { stale: true; supabaseError?: string } = cachedPayload
       ? { ...sanitizePayload(cachedPayload), source: 'cache', stale: true }
-      : { fetchedAt: Date.now(), launches: [], libertyCount: 0, source: 'scan', stale: true };
+      : {
+          fetchedAt: Date.now(),
+          launches: [],
+          libertyCount: 0,
+          source: 'scan',
+          ...(supaErr ? { supabaseError: supaErr } : {}),
+          stale: true,
+        };
     return NextResponse.json(fallback, {
       status: 200,
       headers: {

@@ -21,9 +21,17 @@ export interface SupabaseLaunchRow {
   updated_at?: string | null;
 }
 
+function cleanEnvValue(raw: string | undefined): string {
+  return (raw || '')
+    .replace(/[\r\n]+/g, '')
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim();
+}
+
 export function getSupabaseConfig(): { url: string; key: string } | null {
-  const url = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
-  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const url = cleanEnvValue(process.env.SUPABASE_URL).replace(/\/+$/, '');
+  const key = cleanEnvValue(process.env.SUPABASE_SERVICE_ROLE_KEY);
   if (!url || !key) return null;
   return { url, key };
 }
@@ -100,6 +108,11 @@ export function launchToSupabaseRow(item: DiscoveredLaunch): SupabaseLaunchRow {
 }
 
 let loggedMissingSupabase = false;
+let lastSupabaseError: string | null = null;
+
+export function getLastSupabaseError(): string | null {
+  return lastSupabaseError;
+}
 
 export async function readLaunchesFromSupabaseServer(
   timeoutMs: number = DEFAULT_SUPABASE_TIMEOUT_MS,
@@ -107,6 +120,7 @@ export async function readLaunchesFromSupabaseServer(
 ): Promise<DiscoveredLaunch[]> {
   const cfg = getSupabaseConfig();
   if (!cfg) {
+    lastSupabaseError = 'missing-env';
     if (!loggedMissingSupabase) {
       loggedMissingSupabase = true;
       console.error(
@@ -147,19 +161,36 @@ export async function readLaunchesFromSupabaseServer(
       );
     }
     if (!res.ok) {
+      lastSupabaseError = `http-${res.status}`;
       console.error(`[supabase-launches] readLaunches failed with HTTP ${res.status}`);
       return [];
     }
     const json = (await res.json()) as unknown;
-    if (!Array.isArray(json)) return [];
+    if (!Array.isArray(json)) {
+      lastSupabaseError = 'invalid-json';
+      console.error('[supabase-launches] Unexpected non-array response from Supabase.');
+      return [];
+    }
     const out: DiscoveredLaunch[] = [];
     for (const raw of json) {
       if (!raw || typeof raw !== 'object') continue;
       const mapped = rowToDiscoveredLaunch(raw as SupabaseLaunchRow);
       if (mapped) out.push(mapped);
     }
+    lastSupabaseError = null;
     return out;
-  } catch {
+  } catch (err) {
+    const errName = err instanceof Error ? err.name : 'Error';
+    const rawMsg = err instanceof Error ? err.message : String(err || 'unknown');
+    // Never leak key values in diagnostic logs or API payloads
+    const safeMsg = rawMsg
+      .replace(cfg.key, '[REDACTED]')
+      .replace(/[
+]+/g, ' ')
+      .trim()
+      .slice(0, 120);
+    lastSupabaseError = errName === 'AbortError' ? 'abort-timeout' : `fetch-${errName}: ${safeMsg}`;
+    console.error(`[supabase-launches] fetch exception (${errName}): ${safeMsg}`);
     return [];
   } finally {
     clearTimeout(timer);
