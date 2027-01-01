@@ -36,6 +36,25 @@ export function getSupabaseConfig(): { url: string; key: string } | null {
   return { url, key };
 }
 
+/**
+ * Builds Supabase REST headers compatible with both:
+ * - New `sb_secret_...` / `sb_publishable_...` API keys (sent ONLY in `apikey`, never as Bearer JWT)
+ * - Legacy `eyJ...` JWT keys (sent in both `apikey` and `Authorization: Bearer`)
+ */
+export function buildSupabaseHeaders(
+  key: string,
+  extra?: Record<string, string>,
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    apikey: key,
+    ...(extra ?? {}),
+  };
+  if (!key.startsWith('sb_')) {
+    headers.Authorization = `Bearer ${key}`;
+  }
+  return headers;
+}
+
 export function computeProgressBps(reserveStr: string, thresholdStr: string): number {
   try {
     const reserve = BigInt(reserveStr || '0');
@@ -136,10 +155,7 @@ export async function readLaunchesFromSupabaseServer(
   try {
     const fetchInit: RequestInit & { next?: { revalidate: number } } = {
       method: 'GET',
-      headers: {
-        apikey: cfg.key,
-        Authorization: `Bearer ${cfg.key}`,
-      },
+      headers: buildSupabaseHeaders(cfg.key),
       signal: controller.signal,
       ...(useNoStore ? { cache: 'no-store' as const } : { next: { revalidate: revalidateSec } }),
     };
@@ -162,7 +178,19 @@ export async function readLaunchesFromSupabaseServer(
     }
     if (!res.ok) {
       lastSupabaseError = `http-${res.status}`;
-      console.error(`[supabase-launches] readLaunches failed with HTTP ${res.status}`);
+      const bodySnippet = await res
+        .text()
+        .then((t) =>
+          t
+            .replace(cfg.key, '[REDACTED]')
+            .replace(/[\r\n]+/g, ' ')
+            .trim()
+            .slice(0, 120),
+        )
+        .catch(() => '');
+      console.error(
+        `[supabase-launches] readLaunches failed with HTTP ${res.status}${bodySnippet ? `: ${bodySnippet}` : ''}`,
+      );
       return [];
     }
     const json = (await res.json()) as unknown;
@@ -210,12 +238,10 @@ export async function upsertLaunchesToSupabase(
       const rows = batch.map(launchToSupabaseRow);
       await fetch(`${cfg.url}/rest/v1/launches?on_conflict=curve_address`, {
         method: 'POST',
-        headers: {
+        headers: buildSupabaseHeaders(cfg.key, {
           'content-type': 'application/json',
-          apikey: cfg.key,
-          Authorization: `Bearer ${cfg.key}`,
           Prefer: 'resolution=merge-duplicates,return=minimal',
-        },
+        }),
         body: JSON.stringify(rows),
         signal: controller.signal,
         cache: 'no-store',
