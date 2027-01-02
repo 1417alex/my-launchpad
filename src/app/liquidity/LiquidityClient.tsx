@@ -11,8 +11,10 @@ import {
   ExternalLink,
   Loader2,
   RefreshCw,
+  Search,
   ShieldAlert,
   Sparkles,
+  X,
 } from 'lucide-react';
 import { useWallet } from '@/components/WalletProvider';
 import { useI18n } from '@/i18n/I18nProvider';
@@ -1277,6 +1279,7 @@ function LiquidityContent({ initialLaunches = [] }: { initialLaunches?: Discover
   }
   const [discoveredLaunches, setDiscoveredLaunches] = useState<DiscoveredLaunch[]>(initialLaunches);
   const [poolFilterTab, setPoolFilterTab] = useState<PoolFilterTab>('ready');
+  const [poolSearchQuery, setPoolSearchQuery] = useState('');
   const [discovering, setDiscovering] = useState(false);
   const [showManualCurve, setShowManualCurve] = useState(false);
   const [showContractDetails, setShowContractDetails] = useState(false);
@@ -1559,6 +1562,8 @@ function LiquidityContent({ initialLaunches = [] }: { initialLaunches?: Discover
       const status = Number(decodeUint256(statusHex));
       if (!(status === 1 || status === 2 || status === 3)) {
         setSnapshot(null);
+        setPoolResolveStatus('idle');
+        setPoolResolveNote(null);
         setErrorMsg(NOT_A_CURVE_MSG);
         return;
       }
@@ -1568,6 +1573,8 @@ function LiquidityContent({ initialLaunches = [] }: { initialLaunches?: Discover
       const baseToken = decodeAddress(baseTokenHex);
       if (baseToken.toLowerCase() === ZERO_ADDRESS) {
         setSnapshot(null);
+        setPoolResolveStatus('idle');
+        setPoolResolveNote(null);
         setErrorMsg(NOT_A_CURVE_MSG);
         return;
       }
@@ -1626,30 +1633,51 @@ function LiquidityContent({ initialLaunches = [] }: { initialLaunches?: Discover
           setPoolResolveStatus('loading');
           setPoolResolveNote('Auto-resolving graduated pool address and type (CL-V3 / ALMM)…');
         }
-        void resolveGraduatedPoolAddress(curveAddr, next.baseToken, next.quoteToken, undefined, next.baseSymbol, diag).then((found) => {
-          if (reqId !== resolveReqIdRef.current) return; // Ignore stale response
-          if (found) {
-            setPoolAddress(found.pool);
-            setPoolManagerKind(found.managerKind);
-            setPoolResolveStatus('found');
-            if (found.managerKind === 'almm' && found.activeBinId !== null) {
-              setBinIdInput(String(found.activeBinId));
+        let timeoutId: number | undefined;
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timeoutId = window.setTimeout(() => reject(new Error('Pool lookup timed out after 45s')), 45_000);
+        });
+        void Promise.race([
+          resolveGraduatedPoolAddress(curveAddr, next.baseToken, next.quoteToken, undefined, next.baseSymbol, diag),
+          timeoutPromise,
+        ])
+          .then((found) => {
+            if (reqId !== resolveReqIdRef.current) return; // Ignore stale response
+            if (found) {
+              setPoolAddress(found.pool);
+              setPoolManagerKind(found.managerKind);
+              setPoolResolveStatus('found');
+              if (found.managerKind === 'almm' && found.activeBinId !== null) {
+                setBinIdInput(String(found.activeBinId));
+                setPoolResolveNote(
+                  `Auto-resolved ALMM pool from ${found.source} (active Bin ID: ${found.activeBinId}).`,
+                );
+              } else {
+                setPoolResolveNote(
+                  `Auto-resolved ${found.managerKind === 'clv3' ? 'CL-V3' : 'ALMM'} pool from ${found.source}.`,
+                );
+              }
+            } else if (!immediateKnown) {
+              setPoolResolveStatus('not_found');
+              const errSuffix = diag.lastErr ? `, err: ${diag.lastErr}` : '';
               setPoolResolveNote(
-                `Auto-resolved ALMM pool from ${found.source} (active Bin ID: ${found.activeBinId}).`,
-              );
-            } else {
-              setPoolResolveNote(
-                `Auto-resolved ${found.managerKind === 'clv3' ? 'CL-V3' : 'ALMM'} pool from ${found.source}.`,
+                `Could not auto-detect pool address (factory logs: ${diag.factoryLogs}, curve logs: ${diag.curveLogs}${errSuffix}) — paste the graduated pool address from the migration tx on GIWA Explorer.`,
               );
             }
-          } else if (!immediateKnown) {
-            setPoolResolveStatus('not_found');
-            const errSuffix = diag.lastErr ? `, err: ${diag.lastErr}` : '';
-            setPoolResolveNote(
-              `Could not auto-detect pool address (factory logs: ${diag.factoryLogs}, curve logs: ${diag.curveLogs}${errSuffix}) — paste the graduated pool address from the migration tx on GIWA Explorer.`,
-            );
-          }
-        });
+          })
+          .catch((resolveErr) => {
+            if (reqId !== resolveReqIdRef.current) return;
+            if (!immediateKnown) {
+              const msg = resolveErr instanceof Error ? resolveErr.message : 'RPC error';
+              setPoolResolveStatus('not_found');
+              setPoolResolveNote(
+                `Pool search stopped (${msg}) — click Refresh or paste the graduated pool address from GIWA Explorer.`,
+              );
+            }
+          })
+          .finally(() => {
+            if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+          });
       } else {
         resolveReqIdRef.current += 1;
         setPoolAddress('');
@@ -1673,6 +1701,8 @@ function LiquidityContent({ initialLaunches = [] }: { initialLaunches?: Discover
       if (curveReqId !== curveReqIdRef.current) return;
       const rawMsg = err instanceof Error ? err.message : '';
       setSnapshot(null);
+      setPoolResolveStatus('idle');
+      setPoolResolveNote(null);
       setErrorMsg(isRateLimitError(rawMsg) ? RPC_BUSY_MSG : NOT_A_CURVE_MSG);
     } finally {
       if (curveReqId === curveReqIdRef.current) setBusy(false);
@@ -1755,6 +1785,29 @@ function LiquidityContent({ initialLaunches = [] }: { initialLaunches?: Discover
   }, [allPools]);
 
   const visiblePools = poolFilterTab === 'ready' ? readyPools : upcomingCurves;
+
+  const filteredVisiblePools = useMemo(() => {
+    const q = poolSearchQuery.trim().toLowerCase();
+    if (!q) return visiblePools;
+    const activeCurveLower = curveInput.trim().toLowerCase();
+    const activePoolLower = poolAddress.trim().toLowerCase();
+    return visiblePools.filter((c) => {
+      const sym = (c.symbol || '').toLowerCase();
+      const name = (c.name || '').toLowerCase();
+      const curveAddr = (c.curveAddress || '').toLowerCase();
+      const tokenAddr = (c.tokenAddress || '').toLowerCase();
+      const knownPool = (KNOWN_GRADUATED_POOLS_BY_SYMBOL[sym.toUpperCase()]?.pool || '').toLowerCase();
+      const extraPool = curveAddr && curveAddr === activeCurveLower ? activePoolLower : '';
+      return (
+        sym.includes(q) ||
+        name.includes(q) ||
+        curveAddr.includes(q) ||
+        tokenAddr.includes(q) ||
+        knownPool.includes(q) ||
+        (extraPool !== '' && extraPool.includes(q))
+      );
+    });
+  }, [visiblePools, poolSearchQuery, curveInput, poolAddress]);
 
   const runDiscovery = useCallback(async (force = false) => {
     setDiscovering(true);
@@ -2732,14 +2785,43 @@ function LiquidityContent({ initialLaunches = [] }: { initialLaunches?: Discover
               </div>
             </div>
           ) : (
-            <div className="flex flex-wrap items-end gap-2.5">
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-[200px] flex-1">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-graphite-400" />
+                  <input
+                    type="text"
+                    value={poolSearchQuery}
+                    onChange={(e) => setPoolSearchQuery(e.target.value)}
+                    placeholder="Search ticker, name, or 0x address..."
+                    aria-label="Search pools by ticker, name, or address"
+                    className="w-full rounded-lg border border-graphite-100 bg-canvas py-2 pl-9 pr-8 text-xs sm:text-sm text-graphite-900 placeholder:text-graphite-400 focus:border-accent-600 focus:outline-none"
+                  />
+                  {poolSearchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setPoolSearchQuery('')}
+                      aria-label="Clear search"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-graphite-400 hover:bg-graphite-100 hover:text-graphite-700"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+                {poolSearchQuery.trim() && (
+                  <span className="shrink-0 text-xs text-graphite-500">
+                    Showing {filteredVisiblePools.length} of {visiblePools.length}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-end gap-2.5">
               <label className="min-w-[220px] flex-1 space-y-1.5">
                 <span className="text-xs font-medium text-graphite-700">
                   {poolFilterTab === 'ready' ? t.liquidity.selectReadyPool : t.liquidity.selectCurve}
                 </span>
                 <select
                   value={
-                    visiblePools.some((c) => c.curveAddress.toLowerCase() === curveInput.trim().toLowerCase())
+                    filteredVisiblePools.some((c) => c.curveAddress.toLowerCase() === curveInput.trim().toLowerCase())
                       ? curveInput.trim()
                       : ''
                   }
@@ -2748,7 +2830,7 @@ function LiquidityContent({ initialLaunches = [] }: { initialLaunches?: Discover
                     if (val) {
                       userSelectedManuallyRef.current = true;
                       setCurveInput(val);
-                      const picked = visiblePools.find(
+                      const picked = filteredVisiblePools.find(
                         (c) => c.curveAddress.toLowerCase() === val.toLowerCase(),
                       );
                       void loadCurveStatus(val, picked);
@@ -2756,14 +2838,20 @@ function LiquidityContent({ initialLaunches = [] }: { initialLaunches?: Discover
                   }}
                   className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5 text-xs sm:text-sm text-graphite-900 focus:border-accent-600 focus:outline-none"
                 >
-                  {visiblePools.length === 0 ? (
-                    <option value="">{discovering ? 'Scanning live curves…' : 'No curves found yet'}</option>
+                  {filteredVisiblePools.length === 0 ? (
+                    <option value="">
+                      {poolSearchQuery.trim()
+                        ? 'No matching pools found'
+                        : discovering
+                          ? 'Scanning live curves…'
+                          : 'No curves found yet'}
+                    </option>
                   ) : (
                     <option value="">
                       {poolFilterTab === 'ready' ? 'Choose a graduated pool…' : 'Choose an upcoming curve…'}
                     </option>
                   )}
-                  {visiblePools.map((c) => (
+                  {filteredVisiblePools.map((c) => (
                     <option key={c.curveAddress} value={c.curveAddress}>
                       {c.status === 2 ? '★ Ready to Graduate — ' : ''}
                       {c.symbol} —{' '}
@@ -2793,6 +2881,7 @@ function LiquidityContent({ initialLaunches = [] }: { initialLaunches?: Discover
                 <RefreshCw className={`h-3.5 w-3.5 ${refreshBusy ? 'animate-spin' : ''}`} />
                 {resolvingPool && !busy ? t.liquidity.searchingPool : 'Refresh'}
               </button>
+              </div>
             </div>
           )}
 

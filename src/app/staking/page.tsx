@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { emitRefreshBalances, useWallet } from '@/components/WalletProvider';
 import { useI18n } from '@/i18n/I18nProvider';
+import { emitMascotEvent } from '@/lib/mascot';
 import { getExplorerAddressUrl, getExplorerTxUrl } from '@/config/chain';
 import {
   AMMORA_GIWA_YIELD_VAULT_FACTORY,
@@ -515,6 +516,7 @@ export default function StakingPage() {
       setTxStep('staking');
       setTxStepLabel(totalSteps > 1 ? `Staking (${stepIdx}/${totalSteps})...` : 'Staking...');
       setStatusMsg('Confirm stake transaction in your wallet...');
+      try { emitMascotEvent({ state: 'pending', key: 'txPending' }); } catch {}
 
       const previewHex = await ethCall(
         vault.vaultAddr,
@@ -554,8 +556,10 @@ export default function StakingPage() {
       } else if (dReceipt.status !== '0x1') {
         setStatusMsg(null);
         setErrorMsg('Stake transaction reverted on-chain.');
+        try { emitMascotEvent({ state: 'error', key: 'txError' }); } catch {}
       } else {
         setStatusMsg(`Staked ${stakeInput} ${vault.assetSymbol}!`);
+        try { emitMascotEvent({ state: 'success', key: 'txSuccess' }); } catch {}
         void loadBalances();
         void loadVault(vault.vaultAddr);
         emitRefreshBalances();
@@ -573,6 +577,7 @@ export default function StakingPage() {
             : friendlyRpcError(err, 'Stake failed.'),
         );
       }
+      try { emitMascotEvent({ state: 'error', key: 'txError' }); } catch {}
     } finally {
       setTxStepLabel(null);
       setTxStep('idle');
@@ -622,6 +627,7 @@ export default function StakingPage() {
       }
 
       setStatusMsg('Confirm unstake transaction in your wallet...');
+      try { emitMascotEvent({ state: 'pending', key: 'txPending' }); } catch {}
       const hash = (await provider.request({
         method: 'eth_sendTransaction',
         params: [
@@ -642,8 +648,10 @@ export default function StakingPage() {
       } else if (receipt.status !== '0x1') {
         setStatusMsg(null);
         setErrorMsg('Unstake transaction reverted on-chain.');
+        try { emitMascotEvent({ state: 'error', key: 'txError' }); } catch {}
       } else {
         setStatusMsg(`Unstaked ${unstakeInput} shares to your wallet!`);
+        try { emitMascotEvent({ state: 'success', key: 'txSuccess' }); } catch {}
         setUnstakeInput('');
         void loadBalances();
         void loadVault(vault.vaultAddr);
@@ -651,6 +659,7 @@ export default function StakingPage() {
       }
     } catch (err) {
       setErrorMsg(friendlyRpcError(err, 'Unstake failed.'));
+      try { emitMascotEvent({ state: 'error', key: 'txError' }); } catch {}
     } finally {
       setTxStepLabel(null);
       setTxStep('idle');
@@ -691,21 +700,25 @@ export default function StakingPage() {
       })) as `0x${string}`;
       setTxHash(hash);
       setStatusMsg(mode === 'wrap' ? 'Wrapping ETH → WETH...' : 'Unwrapping WETH → ETH...');
+      try { emitMascotEvent({ state: 'pending', key: 'txPending' }); } catch {}
       const receipt = await waitForReceipt(hash);
       if (!receipt || receipt.status !== '0x1') {
         setStatusMsg(null);
         setErrorMsg('Wrap/unwrap transaction failed or is still pending.');
+        try { emitMascotEvent({ state: 'error', key: 'txError' }); } catch {}
       } else {
         setStatusMsg(
           mode === 'wrap'
             ? `Wrapped ${manualWrapInput} ETH to WETH!`
             : `Unwrapped ${manualWrapInput} WETH to ETH!`,
         );
+        try { emitMascotEvent({ state: 'success', key: 'txSuccess' }); } catch {}
         void loadBalances();
         emitRefreshBalances();
       }
     } catch (err) {
       setErrorMsg(friendlyRpcError(err, 'Wrap/unwrap failed.'));
+      try { emitMascotEvent({ state: 'error', key: 'txError' }); } catch {}
     } finally {
       setBusy(false);
     }
@@ -760,13 +773,16 @@ export default function StakingPage() {
 
       setTxHash(hash);
       setStatusMsg('Deploying new Liberty WETH Vault on GIWA Sepolia...');
+      try { emitMascotEvent({ state: 'pending', key: 'txPending' }); } catch {}
       const receipt = await waitForReceipt(hash);
       if (!receipt || receipt.status !== '0x1') {
         setStatusMsg(null);
         setErrorMsg('Create vault transaction reverted or is still pending.');
+        try { emitMascotEvent({ state: 'error', key: 'txError' }); } catch {}
         return;
       }
 
+      try { emitMascotEvent({ state: 'success', key: 'txSuccess' }); } catch {}
       const candidates = extractReceiptCandidateAddresses(receipt);
       const newAddr = candidates[0];
       if (newAddr) {
@@ -777,6 +793,7 @@ export default function StakingPage() {
       }
     } catch (err) {
       setErrorMsg(friendlyRpcError(err, 'Failed to create vault.'));
+      try { emitMascotEvent({ state: 'error', key: 'txError' }); } catch {}
     } finally {
       setBusy(false);
     }
