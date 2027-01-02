@@ -16,9 +16,14 @@ export const metadata: Metadata = {
   },
 };
 
+const THEME_INIT_SCRIPT = `(function(){try{var d=document.documentElement;var m=localStorage.getItem('liberty_theme');var s=localStorage.getItem('liberty:sky-theme:v1');var map={violet:'dark',sunset:'dark',night:'dark',azure:'light',sakura:'light',dawn:'light'};if(s&&map[s]){d.setAttribute('data-sky',s);d.setAttribute('data-theme',map[s]);}else if(m==='light'||m==='dark'){d.setAttribute('data-theme',m);d.setAttribute('data-sky',m==='light'?'azure':'violet');}}catch(e){}})();`;
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" data-theme="dark" dir="ltr" suppressHydrationWarning>
+    <html lang="en" data-theme="dark" data-sky="violet" dir="ltr" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
       <body>
         <ThemeProvider>
           <I18nProvider>

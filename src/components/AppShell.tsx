@@ -17,15 +17,13 @@ import {
   Globe,
   Layers,
   MessageSquare,
-  Moon,
   PlusCircle,
   Send,
-  Sun,
   type LucideIcon,
 } from 'lucide-react';
 import { BRAND_CONFIG } from '@/config/brand';
 import { useLaunchpad } from '@/components/RoleProvider';
-import { useTheme } from '@/components/ThemeProvider';
+import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 import { LiveTickerStrip } from '@/components/LiveTickerStrip';
 import { LibertyMascot } from '@/components/LibertyMascot';
 import { WalletButton } from '@/components/WalletButton';
@@ -35,7 +33,6 @@ import { LOCALE_OPTIONS, type Locale } from '@/i18n/types';
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { branding } = useLaunchpad();
-  const { theme, toggleTheme } = useTheme();
   const { locale, setLocale, t } = useI18n();
 
   const displayName =
@@ -105,18 +102,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </select>
             </label>
 
-            {/* Light / Dark theme toggle */}
-            <button
-              type="button"
-              onClick={toggleTheme}
-              title={theme === 'dark' ? t.header.lightMode : t.header.darkMode}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-graphite-100 bg-canvas px-3 py-2 text-xs sm:text-sm font-medium text-graphite-700 transition hover:border-accent-600 hover:text-accent-600"
-            >
-              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-              <span className="hidden sm:inline">
-                {theme === 'dark' ? t.header.lightMode : t.header.darkMode}
-              </span>
-            </button>
+            {/* 6-theme Makoto Shinkai sky switcher */}
+            <ThemeSwitcher />
 
             <WalletButton />
 

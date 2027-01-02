@@ -316,26 +316,79 @@ html[data-theme='light'] .status-pill-migrated {
 }
 
 /* ============================================================================
- * Dark-theme ambient violet glow + faint thin grid (light theme untouched)
+ * 6 selectable Makoto Shinkai sky themes (3 dark + 3 light)
  * ============================================================================ */
-html:not([data-theme='light']) .liberty-app-shell {
+/* Dark 1: Twilight (default) */
+html:not([data-theme='light']) .liberty-app-shell,
+html[data-theme='dark'][data-sky='violet'] .liberty-app-shell {
   background-color: var(--brand-bg);
   background-image:
     radial-gradient(ellipse at center, rgba(8, 9, 18, 0.62) 0%, rgba(8, 9, 18, 0.50) 58%, rgba(8, 9, 18, 0.42) 100%),
     linear-gradient(to bottom, rgba(8, 9, 18, 0.34) 0%, rgba(8, 9, 18, 0.56) 100%),
     url('/mascot/shinkai-bg.webp?v=2');
   background-size: cover, cover, cover;
-  background-position: center top, center top, center top;
+  background-position: center, center, center;
   background-repeat: no-repeat, no-repeat, no-repeat;
   background-attachment: fixed, fixed, fixed;
 }
 
-/* Light-theme Makoto Shinkai daytime sky backdrop (dark theme untouched) */
-html[data-theme='light'] .liberty-app-shell {
+/* Dark 2: Sunset */
+html[data-theme='dark'][data-sky='sunset'] .liberty-app-shell {
+  background-color: var(--brand-bg);
+  background-image:
+    radial-gradient(ellipse at center, rgba(16, 8, 18, 0.62) 0%, rgba(16, 8, 18, 0.48) 58%, rgba(16, 8, 18, 0.38) 100%),
+    linear-gradient(to bottom, rgba(14, 8, 22, 0.30) 0%, rgba(12, 8, 18, 0.58) 100%),
+    url('/mascot/bg-sunset.webp?v=1');
+  background-size: cover, cover, cover;
+  background-position: center, center, center;
+  background-repeat: no-repeat, no-repeat, no-repeat;
+  background-attachment: fixed, fixed, fixed;
+}
+
+/* Dark 3: Meteor Night */
+html[data-theme='dark'][data-sky='night'] .liberty-app-shell {
+  background-color: var(--brand-bg);
+  background-image:
+    radial-gradient(ellipse at center, rgba(5, 9, 18, 0.60) 0%, rgba(5, 9, 18, 0.46) 58%, rgba(5, 9, 18, 0.36) 100%),
+    linear-gradient(to bottom, rgba(4, 8, 18, 0.28) 0%, rgba(4, 8, 18, 0.56) 100%),
+    url('/mascot/bg-night.webp?v=1');
+  background-size: cover, cover, cover;
+  background-position: center, center, center;
+  background-repeat: no-repeat, no-repeat, no-repeat;
+  background-attachment: fixed, fixed, fixed;
+}
+
+/* Light 1: Azure Day (default light) */
+html[data-theme='light'] .liberty-app-shell,
+html[data-theme='light'][data-sky='azure'] .liberty-app-shell {
   background-color: var(--brand-bg);
   background-image:
     linear-gradient(180deg, rgba(248, 250, 255, 0.28) 0%, rgba(255, 255, 255, 0.42) 55%, rgba(248, 250, 255, 0.34) 100%),
     url('/mascot/shinkai-bg-light.webp?v=1');
+  background-size: cover, cover;
+  background-position: center, center;
+  background-repeat: no-repeat, no-repeat;
+  background-attachment: fixed, fixed;
+}
+
+/* Light 2: Sakura */
+html[data-theme='light'][data-sky='sakura'] .liberty-app-shell {
+  background-color: var(--brand-bg);
+  background-image:
+    linear-gradient(180deg, rgba(255, 248, 252, 0.28) 0%, rgba(255, 255, 255, 0.42) 55%, rgba(255, 247, 250, 0.34) 100%),
+    url('/mascot/bg-sakura.webp?v=1');
+  background-size: cover, cover;
+  background-position: center, center;
+  background-repeat: no-repeat, no-repeat;
+  background-attachment: fixed, fixed;
+}
+
+/* Light 3: Mint Dawn */
+html[data-theme='light'][data-sky='dawn'] .liberty-app-shell {
+  background-color: var(--brand-bg);
+  background-image:
+    linear-gradient(180deg, rgba(240, 253, 250, 0.26) 0%, rgba(255, 255, 255, 0.42) 55%, rgba(240, 253, 250, 0.32) 100%),
+    url('/mascot/bg-dawn.webp?v=1');
   background-size: cover, cover;
   background-position: center, center;
   background-repeat: no-repeat, no-repeat;

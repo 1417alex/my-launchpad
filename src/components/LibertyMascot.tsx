@@ -31,38 +31,38 @@ const MASCOT_ROSTER: ReadonlyArray<MascotConfig> = [
     id: 'liberty',
     label: 'Liberty',
     badge: 'L',
-    idleSrc: '/mascot/liberty-idle.webp?v=3',
-    avatarSrc: '/mascot/liberty-avatar.webp?v=3',
+    idleSrc: '/mascot/liberty-idle.webp?v=4',
+    avatarSrc: '/mascot/liberty-avatar.webp?v=4',
     videoSrc: '/mascot/videos/liberty.mp4?v=3',
     stateSrc: {
-      idle: '/mascot/idle.webp?v=3',
-      pending: '/mascot/pending.webp?v=3',
-      success: '/mascot/success.webp?v=3',
-      error: '/mascot/error.webp?v=3',
+      idle: '/mascot/idle.webp?v=4',
+      pending: '/mascot/pending.webp?v=4',
+      success: '/mascot/success.webp?v=4',
+      error: '/mascot/error.webp?v=4',
     },
   },
   {
     id: 'devil',
     label: 'Devil',
     badge: 'D',
-    idleSrc: '/mascot/devil-idle.webp?v=3',
-    avatarSrc: '/mascot/devil-avatar.webp?v=3',
+    idleSrc: '/mascot/devil-idle.webp?v=4',
+    avatarSrc: '/mascot/devil-avatar.webp?v=4',
     videoSrc: '/mascot/videos/devil.mp4?v=3',
   },
   {
     id: 'wolf',
     label: 'Wolf',
     badge: 'W',
-    idleSrc: '/mascot/wolf-idle.webp?v=3',
-    avatarSrc: '/mascot/wolf-avatar.webp?v=3',
+    idleSrc: '/mascot/wolf-idle.webp?v=4',
+    avatarSrc: '/mascot/wolf-avatar.webp?v=4',
     videoSrc: '/mascot/videos/wolf.mp4?v=3',
   },
   {
     id: 'guy',
     label: 'Guy',
     badge: 'G',
-    idleSrc: '/mascot/guy-idle.webp?v=3',
-    avatarSrc: '/mascot/guy-avatar.webp?v=3',
+    idleSrc: '/mascot/guy-idle.webp?v=4',
+    avatarSrc: '/mascot/guy-avatar.webp?v=4',
     videoSrc: '/mascot/videos/guy.mp4?v=3',
   },
 ];
@@ -265,7 +265,7 @@ export function LibertyMascot() {
     const stateSpecific = activeMascot.stateSrc?.[state];
     if (stateSpecific) return stateSpecific;
     if (!unavailableIdle[activeMascot.id]) return activeMascot.idleSrc;
-    return '/mascot/idle.webp?v=3';
+    return '/mascot/idle.webp?v=4';
   })();
 
   if (hidden) {
