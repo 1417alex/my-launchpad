@@ -330,6 +330,18 @@ html:not([data-theme='light']) .liberty-app-shell {
   background-attachment: fixed, fixed, fixed;
 }
 
+/* Light-theme Makoto Shinkai daytime sky backdrop (dark theme untouched) */
+html[data-theme='light'] .liberty-app-shell {
+  background-color: var(--brand-bg);
+  background-image:
+    linear-gradient(180deg, rgba(248, 250, 255, 0.28) 0%, rgba(255, 255, 255, 0.42) 55%, rgba(248, 250, 255, 0.34) 100%),
+    url('/mascot/shinkai-bg-light.webp?v=1');
+  background-size: cover, cover;
+  background-position: center, center;
+  background-repeat: no-repeat, no-repeat;
+  background-attachment: fixed, fixed;
+}
+
 /* ============================================================================
  * Liberty Mascot animations
  * ============================================================================ */
