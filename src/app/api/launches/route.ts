@@ -51,7 +51,7 @@ const LOG_SCAN_BUDGET_MS = 4_000;
 const BACKFILL_LOG_SCAN_BUDGET_MS = 6_500;
 const TOTAL_SCAN_BUDGET_MS = 8_500;
 const BACKFILL_TOTAL_SCAN_BUDGET_MS = 12_000;
-const IMAGE_RESOLUTION_BUDGET_MS = 1_500;
+const IMAGE_RESOLUTION_BUDGET_MS = 3_000;
 const TIP_OVERLAP_BLOCKS = 64n;
 const SUPABASE_TIMEOUT_MS = 5_000;
 
@@ -620,11 +620,19 @@ async function scanLaunchesServer(
 
   // Best-effort parallel image resolution with strict 2s total wall-clock cap
   // so slow external metadata hosts never stall a cold /api/launches response.
-  const needingImages = merged.filter((l) => !l.imageUrl && l.metadataURI);
+  const needingImages = merged
+    .filter((l) => !l.imageUrl && l.metadataURI)
+    .sort((a, b) => {
+      const aLib = a.configId && LIBERTY_CONFIG_IDS.has(a.configId.trim()) ? 1 : 0;
+      const bLib = b.configId && LIBERTY_CONFIG_IDS.has(b.configId.trim()) ? 1 : 0;
+      if (bLib !== aLib) return bLib - aLib;
+      return b.blockNumber - a.blockNumber;
+    })
+    .slice(0, 25);
   if (needingImages.length > 0) {
     const resolveBatch = Promise.allSettled(
       needingImages.map(async (item) => {
-        const img = await resolveImageUrlFromMetadataUri(item.metadataURI, 1_500);
+        const img = await resolveImageUrlFromMetadataUri(item.metadataURI, 2_500);
         if (img) {
           item.imageUrl = img;
           const prevEntry = cachedMap.get(item.curveAddress.toLowerCase());

@@ -15,6 +15,7 @@ export interface SavedCurveEntry {
   status?: number;
   creator?: string;
   configId?: string;
+  imageUrl?: string;
   addedAt: number;
 }
 
@@ -44,6 +45,7 @@ export function readSavedCurves(): SavedCurveEntry[] {
         symbol: typeof obj.symbol === 'string' && obj.symbol.trim() ? obj.symbol.trim() : 'TOKEN',
         name: typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : undefined,
         status: typeof obj.status === 'number' ? obj.status : undefined,
+        imageUrl: typeof obj.imageUrl === 'string' && obj.imageUrl.trim() ? obj.imageUrl.trim() : undefined,
         addedAt: typeof obj.addedAt === 'number' ? obj.addedAt : Date.now(),
       });
     }
@@ -69,6 +71,7 @@ export function upsertSavedCurve(
     symbol: entry.symbol.trim() || prev?.symbol || 'TOKEN',
     name: entry.name?.trim() || prev?.name,
     status: entry.status ?? prev?.status,
+    imageUrl: entry.imageUrl?.trim() || prev?.imageUrl,
     addedAt: entry.addedAt ?? Date.now(),
   };
   const next = [merged, ...existing.filter((e) => e.curveAddress.toLowerCase() !== key)];
@@ -116,6 +119,7 @@ export function readMyCreatedCurves(): SavedCurveEntry[] {
         status: typeof obj.status === 'number' ? obj.status : undefined,
         creator: typeof obj.creator === 'string' && obj.creator.trim() ? obj.creator.trim() : undefined,
         configId: typeof obj.configId === 'string' && obj.configId.trim() ? obj.configId.trim() : undefined,
+        imageUrl: typeof obj.imageUrl === 'string' && obj.imageUrl.trim() ? obj.imageUrl.trim() : undefined,
         addedAt: typeof obj.addedAt === 'number' ? obj.addedAt : Date.now(),
       });
     }
@@ -143,6 +147,7 @@ export function recordCreatedCurve(
     status: entry.status ?? prev?.status,
     creator: entry.creator?.trim() || prev?.creator,
     configId: entry.configId?.trim() || prev?.configId,
+    imageUrl: entry.imageUrl?.trim() || prev?.imageUrl,
     addedAt: entry.addedAt ?? Date.now(),
   };
   const next = [merged, ...existing.filter((e) => e.curveAddress.toLowerCase() !== key)];

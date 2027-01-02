@@ -293,6 +293,7 @@ export default function CreateTokenPage() {
           status: found.status,
           creator: address ?? undefined,
           configId: effectiveConfigId || undefined,
+          imageUrl: uploadedMedia.imageUrl || undefined,
         });
         recordCreatedCurve({
           curveAddress: found.curveAddress,
@@ -302,6 +303,7 @@ export default function CreateTokenPage() {
           status: found.status,
           creator: address ?? undefined,
           configId: effectiveConfigId || undefined,
+          imageUrl: uploadedMedia.imageUrl || undefined,
         });
         setVerifiedLaunch(found);
         setLaunchStatus(
@@ -316,6 +318,11 @@ export default function CreateTokenPage() {
         emitMascotEvent({ state: 'success', key: 'txSuccess' });
       } catch {
         // ignore mascot event errors
+      }
+      try {
+        void fetch('/api/launches?fresh=1', { cache: 'no-store' }).catch(() => {});
+      } catch {
+        // ignore background refresh errors
       }
     } catch (err) {
       setLaunchStatus(null);

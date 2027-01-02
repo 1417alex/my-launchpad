@@ -203,14 +203,41 @@ export function LiveLaunchesStrip({
   );
 
   const sourceBuckets = useMemo(() => {
-    const liberty = launches.filter(isLibertyLaunch);
-    const mine = launches.filter(isMyLaunch);
+    const knownCurves = new Set(launches.map((l) => l.curveAddress.toLowerCase()));
+    const walletLower = address?.trim().toLowerCase();
+    const localPendingMine: DiscoveredLaunch[] = [];
+    for (const entry of createdEntries) {
+      const addrLower = entry.curveAddress.toLowerCase();
+      if (knownCurves.has(addrLower)) continue;
+      if (walletLower && entry.creator && entry.creator.toLowerCase() !== walletLower) continue;
+      localPendingMine.push({
+        curveAddress: entry.curveAddress as `0x${string}`,
+        tokenAddress: (entry.tokenAddress || entry.curveAddress) as `0x${string}`,
+        symbol: entry.symbol || 'TOKEN',
+        name: entry.name || entry.symbol || 'New Launch',
+        status: typeof entry.status === 'number' ? entry.status : 1,
+        quoteReserve: '0',
+        migrationQuoteThreshold: '0',
+        blockNumber: 0,
+        ...(entry.creator ? { creator: entry.creator } : {}),
+        ...(entry.configId ? { configId: entry.configId } : {}),
+        ...(entry.imageUrl ? { imageUrl: entry.imageUrl } : {}),
+      });
+    }
+    const enrichedLaunches = launches.map((item) => {
+      if (item.imageUrl) return item;
+      const localImg = createdByCurveMap.get(item.curveAddress.toLowerCase())?.imageUrl;
+      return localImg ? { ...item, imageUrl: localImg } : item;
+    });
+    const allMerged = localPendingMine.length > 0 ? [...localPendingMine, ...enrichedLaunches] : enrichedLaunches;
+    const liberty = allMerged.filter(isLibertyLaunch);
+    const mine = [...localPendingMine, ...launches.filter(isMyLaunch)];
     return {
-      all: launches,
+      all: allMerged,
       liberty,
       mine,
     };
-  }, [launches, isLibertyLaunch, isMyLaunch]);
+  }, [launches, createdEntries, createdByCurveMap, address, isLibertyLaunch, isMyLaunch]);
 
   const sourceLaunches = sourceBuckets[sourceFilter];
 

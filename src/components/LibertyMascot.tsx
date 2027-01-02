@@ -36,9 +36,9 @@ const MASCOT_ROSTER: ReadonlyArray<MascotConfig> = [
     videoSrc: '/mascot/videos/liberty.mp4?v=3',
     stateSrc: {
       idle: '/mascot/liberty-idle.webp?v=5',
-      pending: '/mascot/pending.webp?v=4',
-      success: '/mascot/success.webp?v=4',
-      error: '/mascot/error.webp?v=4',
+      pending: '/mascot/liberty-idle.webp?v=5',
+      success: '/mascot/liberty-idle.webp?v=5',
+      error: '/mascot/liberty-idle.webp?v=5',
     },
   },
   {

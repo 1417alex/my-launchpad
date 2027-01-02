@@ -32,7 +32,8 @@ import {
   priorityEthCall,
 } from '@/lib/ammora-onchain-encoder';
 import { discoverGiwaLaunches, getDiscoverySnapshot } from '@/lib/discover-giwa-launches';
-import { readSavedCurves } from '@/lib/launched-tokens';
+import { readMyCreatedCurves, readSavedCurves } from '@/lib/launched-tokens';
+import { resolveImageUrlFromMetadataUri } from '@/lib/token-metadata';
 import { buildShareOnXUrl } from '@/lib/social';
 import {
   fetchCurveTradeHistory,
@@ -274,6 +275,10 @@ export default function TokenDetailPage() {
         }
       }
 
+      const localEntry = [...readMyCreatedCurves(), ...readSavedCurves()].find(
+        (e) => e.curveAddress.toLowerCase() === curveAddr.toLowerCase(),
+      );
+      const initialImageUrl = cached?.imageUrl || localEntry?.imageUrl;
       setMeta({
         curveAddress: curveAddr,
         baseToken,
@@ -283,8 +288,25 @@ export default function TokenDetailPage() {
         status,
         quoteReserve: decodeUint256(quoteResHex),
         migrationQuoteThreshold: decodeUint256(migQuoteHex),
-        ...(cached?.imageUrl ? { imageUrl: cached.imageUrl } : {}),
+        ...(initialImageUrl ? { imageUrl: initialImageUrl } : {}),
       });
+      if (!initialImageUrl) {
+        const discForImg = getDiscoverySnapshot().launches.find(
+          (l) => l.curveAddress.toLowerCase() === curveAddr.toLowerCase(),
+        );
+        if (discForImg?.metadataURI) {
+          void resolveImageUrlFromMetadataUri(discForImg.metadataURI, 3_000)
+            .then((resolved) => {
+              if (!resolved) return;
+              setMeta((prev) =>
+                prev && prev.curveAddress.toLowerCase() === curveAddr.toLowerCase() && !prev.imageUrl
+                  ? { ...prev, imageUrl: resolved }
+                  : prev,
+              );
+            })
+            .catch(() => {});
+        }
+      }
     } catch (err) {
       if (!hadCache) {
         setMeta(null);
