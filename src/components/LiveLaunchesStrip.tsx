@@ -216,6 +216,7 @@ export function LiveLaunchesStrip({
         symbol: entry.symbol || 'TOKEN',
         name: entry.name || entry.symbol || 'New Launch',
         status: typeof entry.status === 'number' ? entry.status : 1,
+        baseDecimals: 9,
         quoteReserve: '0',
         migrationQuoteThreshold: '0',
         blockNumber: 0,
@@ -231,7 +232,7 @@ export function LiveLaunchesStrip({
     });
     const allMerged = localPendingMine.length > 0 ? [...localPendingMine, ...enrichedLaunches] : enrichedLaunches;
     const liberty = allMerged.filter(isLibertyLaunch);
-    const mine = [...localPendingMine, ...launches.filter(isMyLaunch)];
+    const mine = [...localPendingMine, ...enrichedLaunches.filter(isMyLaunch)];
     return {
       all: allMerged,
       liberty,
