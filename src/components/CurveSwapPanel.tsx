@@ -1263,14 +1263,33 @@ export function CurveSwapPanel({
   useEffect(() => {
     if (!curveInfo || curveInfo.status !== 1) return;
     if (!amountInput.trim()) {
+      quoteReqIdRef.current += 1;
+      setQuoting(false);
       setQuoteResult(null);
       return;
     }
     const timer = window.setTimeout(() => {
       void fetchQuote(curveInfo, side, amountInput, true);
-    }, 250);
+    }, 350);
     return () => window.clearTimeout(timer);
   }, [curveInfo, side, amountInput, fetchQuote]);
+
+  const outDecimals = side === 'sell' ? 18 : baseDecimals;
+  const outSymbol = side === 'sell' ? 'WETH' : baseSymbol;
+  const parsedSlippageBpsRaw = Number(slippageBps);
+  const clampedSlippageBps = Number.isFinite(parsedSlippageBpsRaw)
+    ? Math.min(5000, Math.max(0, Math.round(parsedSlippageBpsRaw)))
+    : 0;
+  const slippagePctStr = (clampedSlippageBps / 100).toFixed(
+    clampedSlippageBps % 100 === 0 ? 0 : clampedSlippageBps % 10 === 0 ? 1 : 2,
+  );
+  const minReceivedRaw =
+    quoteResult && quoteResult.amountOut > 0n
+      ? (() => {
+          const raw = (quoteResult.amountOut * BigInt(10000 - clampedSlippageBps)) / 10000n;
+          return raw > 0n ? raw : 1n;
+        })()
+      : null;
 
   const lastEmittedCurveRef = useRef<string | null>(null);
 
@@ -1409,6 +1428,48 @@ export function CurveSwapPanel({
               className="w-full rounded-lg border border-graphite-100 bg-canvas px-2.5 py-2 font-mono text-sm text-graphite-900 focus:border-accent-600 focus:outline-none"
             />
           </label>
+        </div>
+
+        <div
+          aria-live="polite"
+          className="rounded-lg border border-graphite-100 bg-canvas px-3 py-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-graphite-500">
+              {isRu ? 'Получите' : 'You receive'}
+            </span>
+            <span
+              dir="ltr"
+              className="inline-flex min-w-0 items-center gap-1.5 font-mono text-sm font-semibold tabular-nums text-graphite-900 sm:text-base"
+            >
+              {quoting ? (
+                <>
+                  <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-accent-600" />
+                  <span className="text-xs font-medium text-graphite-500">
+                    {isRu ? 'Расчёт…' : 'Quoting…'}
+                  </span>
+                </>
+              ) : quoteResult && quoteResult.amountOut > 0n ? (
+                <>
+                  ~{formatUnits(quoteResult.amountOut, outDecimals, 6)} {outSymbol}
+                </>
+              ) : (
+                <span className="text-graphite-400">—</span>
+              )}
+            </span>
+          </div>
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[10px] text-graphite-500">
+            <span>
+              {isRu
+                ? `Мин. к получению (проскальзывание ${slippagePctStr}%)`
+                : `Min received (slippage ${slippagePctStr}%)`}
+            </span>
+            <span dir="ltr" className="font-mono tabular-nums text-graphite-700">
+              {minReceivedRaw !== null
+                ? `${formatUnits(minReceivedRaw, outDecimals, 6)} ${outSymbol}`
+                : '—'}
+            </span>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2">
