@@ -557,7 +557,9 @@ export function CurveSwapPanel({
     // Use full token decimal precision so BigInt truncation never loses or exceeds exact balance
     const formatted = formatUnits(rawAmt, curveInfo.baseDecimals, curveInfo.baseDecimals);
     setAmountInput(formatted);
-    setQuoteResult(null);
+    if (formatted !== amountInput) {
+      setQuoteResult(null);
+    }
     setErrorMsg(null);
     void fetchQuote(curveInfo, 'sell', formatted, true);
   }
@@ -1190,23 +1192,22 @@ export function CurveSwapPanel({
     if (!curveInfo || remainingBuyWei <= 0n) return;
     const hasWalletBalance = Boolean(address && (wethBalanceRaw !== null || ethBalanceRaw !== null));
     const curveMaxWei = grossMaxBuyWei > 0n ? grossMaxBuyWei : remainingBuyWei;
-    let targetWei: bigint;
-    if (pct === 100) {
-      if (hasWalletBalance && availableWalletBuyWei > 0n) {
-        targetWei = availableWalletBuyWei < curveMaxWei ? availableWalletBuyWei : curveMaxWei;
-      } else {
-        targetWei = curveMaxWei;
-      }
-    } else {
-      targetWei = (curveMaxWei * BigInt(pct)) / 100n;
-      if (hasWalletBalance && availableWalletBuyWei > 0n && targetWei > availableWalletBuyWei) {
-        targetWei = availableWalletBuyWei;
-      }
+    const baseWei =
+      hasWalletBalance && availableWalletBuyWei > 0n
+        ? availableWalletBuyWei < curveMaxWei
+          ? availableWalletBuyWei
+          : curveMaxWei
+        : curveMaxWei;
+    let targetWei = pct === 100 ? baseWei : (baseWei * BigInt(pct)) / 100n;
+    if (targetWei > curveMaxWei) {
+      targetWei = curveMaxWei;
     }
     if (targetWei <= 0n) return;
     const formatted = formatUnits(targetWei, 18, 18);
     setAmountInput(formatted);
-    setQuoteResult(null);
+    if (formatted !== amountInput) {
+      setQuoteResult(null);
+    }
     setErrorMsg(null);
     void fetchQuote(curveInfo, 'buy', formatted, true);
   };
