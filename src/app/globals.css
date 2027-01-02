@@ -321,13 +321,13 @@ html[data-theme='light'] .status-pill-migrated {
 html:not([data-theme='light']) .liberty-app-shell {
   background-color: var(--brand-bg);
   background-image:
-    radial-gradient(720px 480px at 6% 0%, rgba(124, 92, 255, 0.22), transparent 68%),
-    radial-gradient(720px 480px at 94% 4%, rgba(99, 102, 241, 0.18), transparent 68%),
-    radial-gradient(560px 380px at 50% 100%, rgba(124, 92, 255, 0.09), transparent 72%),
-    linear-gradient(to right, rgba(167, 139, 250, 0.10) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(167, 139, 250, 0.10) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 100% 100%, 48px 48px, 48px 48px;
-  background-attachment: fixed, fixed, fixed, scroll, scroll;
+    radial-gradient(ellipse at center, rgba(8, 9, 18, 0.62) 0%, rgba(8, 9, 18, 0.50) 58%, rgba(8, 9, 18, 0.42) 100%),
+    linear-gradient(to bottom, rgba(8, 9, 18, 0.34) 0%, rgba(8, 9, 18, 0.56) 100%),
+    url('/mascot/shinkai-bg.webp?v=2');
+  background-size: cover, cover, cover;
+  background-position: center top, center top, center top;
+  background-repeat: no-repeat, no-repeat, no-repeat;
+  background-attachment: fixed, fixed, fixed;
 }
 
 /* ============================================================================
