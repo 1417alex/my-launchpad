@@ -27,6 +27,7 @@ import {
   ethCall,
 } from '@/lib/ammora-onchain-encoder';
 import { recordCreatedCurve, upsertSavedCurve } from '@/lib/launched-tokens';
+import { emitMascotEvent } from '@/lib/mascot';
 import { getEthereumProvider, shortAddress } from '@/lib/wallet';
 import type { MediaAssetMetadata } from '@/types/launchpad';
 
@@ -90,7 +91,7 @@ export default function CreateTokenPage() {
   const [name, setName] = useState('');
   const [symbol, setSymbol] = useState('');
   const [description, setDescription] = useState('');
-  const [decimals, setDecimals] = useState(9);
+  const decimals = 9;
   const [totalSupply, setTotalSupply] = useState('1000000');
   const [externalUrl, setExternalUrl] = useState('');
   const [twitterHandle, setTwitterHandle] = useState('');
@@ -169,6 +170,11 @@ export default function CreateTokenPage() {
     setPendingTxHash(null);
     setVerifiedLaunch(null);
     setLaunchStatus('Encoding createLaunch transaction and awaiting wallet confirmation...');
+    try {
+      emitMascotEvent({ state: 'pending', key: 'txPending' });
+    } catch {
+      // ignore mascot event errors
+    }
 
     try {
       const data = encodeCreateAmmoraV4Launch({
@@ -227,6 +233,11 @@ export default function CreateTokenPage() {
         setLaunchError(
           `Transaction reverted on GIWA Sepolia (status 0x0). Double-check Config #${effectiveConfigId} and decimals (${decimals}), then inspect the explorer link below.`,
         );
+        try {
+          emitMascotEvent({ state: 'error', key: 'txError' });
+        } catch {
+          // ignore mascot event errors
+        }
         return;
       }
 
@@ -301,6 +312,11 @@ export default function CreateTokenPage() {
           `Launch confirmed on GIWA Sepolia${blockNum ? ` in block #${blockNum}` : ''}! Open the explorer link below to inspect the deployed curve address and paste it on /swap.`,
         );
       }
+      try {
+        emitMascotEvent({ state: 'success', key: 'txSuccess' });
+      } catch {
+        // ignore mascot event errors
+      }
     } catch (err) {
       setLaunchStatus(null);
       const code = (err as { code?: number })?.code;
@@ -308,6 +324,11 @@ export default function CreateTokenPage() {
         setLaunchError('Transaction canceled in your wallet. No transaction was broadcast.');
       } else {
         setLaunchError(err instanceof Error ? err.message : 'Failed to submit createLaunch transaction.');
+      }
+      try {
+        emitMascotEvent({ state: 'error', key: 'txError' });
+      } catch {
+        // ignore mascot event errors
       }
     } finally {
       setLaunchSubmitting(false);
@@ -368,19 +389,16 @@ export default function CreateTokenPage() {
                   className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2 font-mono text-graphite-900 focus:border-accent-600 focus:outline-none"
                 />
               </label>
-              <label className="space-y-1.5 text-xs">
-                <span className="font-medium text-graphite-700">Decimals (6–9 required)</span>
-                <select
-                  value={decimals}
-                  onChange={(e) => setDecimals(Number(e.target.value))}
-                  className="w-full rounded-lg border border-graphite-100 bg-canvas px-3 py-2 text-graphite-900 focus:border-accent-600 focus:outline-none"
+              <div className="space-y-1.5 text-xs">
+                <div className="font-medium text-graphite-700">Decimals</div>
+                <div
+                  aria-label="Decimals fixed to 9"
+                  className="flex w-full items-center justify-between rounded-lg border border-graphite-100 bg-canvas/70 px-3 py-2 text-graphite-900"
                 >
-                  <option value={9}>9 (matches Config #288)</option>
-                  <option value={8}>8</option>
-                  <option value={7}>7</option>
-                  <option value={6}>6</option>
-                </select>
-              </label>
+                  <span className="font-mono font-semibold">{decimals}</span>
+                  <span className="text-[11px] text-graphite-500">Fixed by Config #288</span>
+                </div>
+              </div>
               <label className="space-y-1.5 text-xs">
                 <span className="font-medium text-graphite-700">External URL (optional)</span>
                 <input

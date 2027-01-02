@@ -12,7 +12,7 @@ import {
 
 const MASCOT_HIDDEN_KEY = 'liberty:mascot-hidden:v1';
 const MASCOT_ID_KEY = 'liberty:mascot-id:v2';
-const MASCOT_MUTED_KEY = 'liberty:mascot-muted:v2';
+const MASCOT_MUTED_KEY = 'liberty:mascot-muted:v3';
 
 type MascotCharacterId = 'liberty' | 'devil' | 'wolf' | 'guy';
 
@@ -82,7 +82,7 @@ export function LibertyMascot() {
   const { t } = useI18n();
   const [hidden, setHidden] = useState(false);
   const [selectedId, setSelectedId] = useState<MascotCharacterId>('liberty');
-  const [muted, setMuted] = useState(true);
+  const [muted, setMuted] = useState(false);
   const [state, setState] = useState<MascotState>('idle');
   const [bubbleKey, setBubbleKey] = useState<MascotMessageKey | null>(null);
   const [bubbleCustom, setBubbleCustom] = useState<string | null>(null);
@@ -109,7 +109,9 @@ export function LibertyMascot() {
         setSelectedId(savedId);
       }
       const savedMuted = window.localStorage.getItem(MASCOT_MUTED_KEY);
-      if (savedMuted === '0') {
+      if (savedMuted === '1') {
+        setMuted(true);
+      } else if (savedMuted === '0') {
         setMuted(false);
       }
     } catch {
@@ -155,23 +157,46 @@ export function LibertyMascot() {
         try {
           vid.muted = muted;
           vid.currentTime = 0;
+          const scheduleVideoFallback = () => {
+            videoFallbackTimerRef.current = window.setTimeout(() => {
+              stopVideoAndReset();
+              setState('idle');
+              setBubbleKey(null);
+              setBubbleCustom(null);
+            }, 12_000);
+          };
           const playPromise = vid.play();
           if (playPromise && typeof playPromise.then === 'function') {
             playPromise
               .then(() => {
                 setVideoPlaying(true);
-                videoFallbackTimerRef.current = window.setTimeout(() => {
-                  stopVideoAndReset();
-                  setState('idle');
-                  setBubbleKey(null);
-                  setBubbleCustom(null);
-                }, 12_000);
+                scheduleVideoFallback();
               })
               .catch(() => {
-                setVideoPlaying(false);
+                if (!vid.muted) {
+                  // Browser blocked unmuted autoplay: retry this clip muted without changing saved preference
+                  vid.muted = true;
+                  const mutedRetry = vid.play();
+                  if (mutedRetry && typeof mutedRetry.then === 'function') {
+                    mutedRetry
+                      .then(() => {
+                        setVideoPlaying(true);
+                        scheduleVideoFallback();
+                      })
+                      .catch(() => {
+                        setVideoPlaying(false);
+                      });
+                  } else {
+                    setVideoPlaying(true);
+                    scheduleVideoFallback();
+                  }
+                } else {
+                  setVideoPlaying(false);
+                }
               });
           } else {
             setVideoPlaying(true);
+            scheduleVideoFallback();
           }
         } catch {
           setVideoPlaying(false);
