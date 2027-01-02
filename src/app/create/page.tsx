@@ -396,7 +396,7 @@ export default function CreateTokenPage() {
                   className="flex w-full items-center justify-between rounded-lg border border-graphite-100 bg-canvas/70 px-3 py-2 text-graphite-900"
                 >
                   <span className="font-mono font-semibold">{decimals}</span>
-                  <span className="text-[11px] text-graphite-500">Fixed by Config #288</span>
+                  <span className="text-[11px] text-graphite-500">{`Fixed by Config #${effectiveConfigId || '357'}`}</span>
                 </div>
               </div>
               <label className="space-y-1.5 text-xs">

@@ -865,7 +865,7 @@ async function runDiscoveryScan(
         }
       }
 
-      const libertyConfigId = (AMMORA_DEPLOYMENT_PROFILE.configId || '288').trim();
+      const libertyConfigId = (AMMORA_DEPLOYMENT_PROFILE.configId || '357').trim();
       const sortedChunk = Array.from(chunkCandidates.values()).sort((a, b) => {
         // Verify Liberty (configId === '288') curves FIRST before third-party Ammora curves
         const aLib = a.configId === libertyConfigId ? 1 : 0;

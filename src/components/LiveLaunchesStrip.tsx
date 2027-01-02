@@ -163,7 +163,7 @@ export function LiveLaunchesStrip({
     [],
   );
 
-  const libertyConfigId = (AMMORA_DEPLOYMENT_PROFILE.configId || '288').trim();
+  const libertyConfigId = (AMMORA_DEPLOYMENT_PROFILE.configId || '357').trim();
 
   const createdByCurveMap = useMemo(() => {
     const map = new Map<string, SavedCurveEntry>();
