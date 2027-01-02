@@ -866,10 +866,11 @@ async function runDiscoveryScan(
       }
 
       const libertyConfigId = (AMMORA_DEPLOYMENT_PROFILE.configId || '357').trim();
+      const libertyConfigIds = new Set([libertyConfigId, '357', '288']);
       const sortedChunk = Array.from(chunkCandidates.values()).sort((a, b) => {
-        // Verify Liberty (configId === '288') curves FIRST before third-party Ammora curves
-        const aLib = a.configId === libertyConfigId ? 1 : 0;
-        const bLib = b.configId === libertyConfigId ? 1 : 0;
+        // Verify Liberty (active + legacy configs #357 & #288) curves FIRST before third-party Ammora curves
+        const aLib = a.configId && libertyConfigIds.has(a.configId.trim()) ? 1 : 0;
+        const bLib = b.configId && libertyConfigIds.has(b.configId.trim()) ? 1 : 0;
         if (bLib !== aLib) return bLib - aLib;
         return b.blockNumber - a.blockNumber;
       });

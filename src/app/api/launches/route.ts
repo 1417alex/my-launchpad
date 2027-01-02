@@ -32,6 +32,7 @@ const LAUNCH_CREATED_TOPIC0 =
   '0x0d8c51804d67b6aa256e855176d3b6f5d0cc3657138b63947cc9eb5a1908d00a';
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 const LIBERTY_CONFIG_ID = (process.env.NEXT_PUBLIC_AMMORA_CONFIG_ID || '357').trim();
+const LIBERTY_CONFIG_IDS = new Set([LIBERTY_CONFIG_ID, '357', '288']);
 
 const CACHE_TTL_MS = 20_000;
 // GIWA Sepolia runs ~1 block/sec (~86,400 blocks/day).
@@ -97,7 +98,7 @@ function hydrateMemoryFromLaunches(launches: ReadonlyArray<DiscoveredLaunch>): C
   if (maxBlock > 0n && (lastTipBlock === null || maxBlock > lastTipBlock)) {
     lastTipBlock = maxBlock;
   }
-  const libertyCount = launches.filter((l) => l.configId === LIBERTY_CONFIG_ID).length;
+  const libertyCount = launches.filter((l) => Boolean(l.configId && LIBERTY_CONFIG_IDS.has(l.configId.trim()))).length;
   const sorted = [...launches].sort((a, b) => b.blockNumber - a.blockNumber);
   const minBlk = computeMinNonLibertyBlock(sorted);
   const needs = computeNeedsBackfill(sorted);
@@ -142,7 +143,7 @@ function computeMinNonLibertyBlock(launches: ReadonlyArray<DiscoveredLaunch>): b
     if (!Number.isFinite(item.blockNumber) || item.blockNumber <= 0) continue;
     const bn = BigInt(Math.floor(item.blockNumber));
     if (minAny === null || bn < minAny) minAny = bn;
-    if (item.configId !== LIBERTY_CONFIG_ID) {
+    if (!item.configId || !LIBERTY_CONFIG_IDS.has(item.configId.trim())) {
       if (minOther === null || bn < minOther) minOther = bn;
     }
   }
@@ -566,7 +567,7 @@ async function scanLaunchesServer(
   const libertyCandidates: ParsedCandidate[] = [];
   const otherCandidates: ParsedCandidate[] = [];
   for (const cand of knownCandidates.values()) {
-    if (cand.configId === LIBERTY_CONFIG_ID) {
+    if (cand.configId && LIBERTY_CONFIG_IDS.has(cand.configId.trim())) {
       libertyCandidates.push(cand);
     } else {
       otherCandidates.push(cand);
@@ -615,7 +616,7 @@ async function scanLaunchesServer(
 
   // Preserve ALL persisted/verified rows from cachedMap (do NOT truncate Supabase rows down to MAX_OTHER_CURVES)
   const merged = Array.from(cachedMap.values()).sort((a, b) => b.blockNumber - a.blockNumber);
-  const libertyVerified = merged.filter((l) => l.configId === LIBERTY_CONFIG_ID);
+  const libertyVerified = merged.filter((l) => Boolean(l.configId && LIBERTY_CONFIG_IDS.has(l.configId.trim())));
 
   // Best-effort parallel image resolution with strict 2s total wall-clock cap
   // so slow external metadata hosts never stall a cold /api/launches response.

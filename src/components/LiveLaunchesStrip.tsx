@@ -163,7 +163,10 @@ export function LiveLaunchesStrip({
     [],
   );
 
-  const libertyConfigId = (AMMORA_DEPLOYMENT_PROFILE.configId || '357').trim();
+  const libertyConfigIds = useMemo(
+    () => new Set([(AMMORA_DEPLOYMENT_PROFILE.configId || '357').trim(), '357', '288']),
+    [],
+  );
 
   const createdByCurveMap = useMemo(() => {
     const map = new Map<string, SavedCurveEntry>();
@@ -175,14 +178,14 @@ export function LiveLaunchesStrip({
 
   const isLibertyLaunch = useCallback(
     (item: DiscoveredLaunch): boolean => {
-      if (item.configId && item.configId.trim() === libertyConfigId) return true;
+      if (item.configId && libertyConfigIds.has(item.configId.trim())) return true;
       const addrLower = item.curveAddress.toLowerCase();
       if (libertyPinnedSet.has(addrLower)) return true;
       const local = createdByCurveMap.get(addrLower);
-      if (local && (!local.configId || local.configId.trim() === libertyConfigId)) return true;
+      if (local && (!local.configId || libertyConfigIds.has(local.configId.trim()))) return true;
       return false;
     },
-    [libertyConfigId, libertyPinnedSet, createdByCurveMap],
+    [libertyConfigIds, libertyPinnedSet, createdByCurveMap],
   );
 
   const isMyLaunch = useCallback(
