@@ -203,4 +203,13 @@ export interface TranslationDict {
     subtitle: string;
     sections: Array<{ title: string; body: string }>;
   };
+  mascot: {
+    buySuccess: string;
+    sellSuccess: string;
+    txPending: string;
+    txSuccess: string;
+    txError: string;
+    hide: string;
+    show: string;
+  };
 }

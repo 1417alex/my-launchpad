@@ -212,6 +212,15 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
         },
       ],
     },
+    mascot: {
+      buySuccess: 'Nice buy! Bags loaded 🚀',
+      sellSuccess: 'Profit secured! Clean swap ✨',
+      txPending: 'Confirming on GIWA Sepolia…',
+      txSuccess: 'Transaction confirmed!',
+      txError: 'Oops, transaction failed or canceled.',
+      hide: 'Hide',
+      show: 'Show mascot',
+    },
   },
   ru: {
     nav: {
@@ -405,6 +414,15 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
         { title: '5. Доходное хранилище AYVault', body: 'На /staking можно оборачивать ETH ↔ WETH и вносить/выводить WETH из AYVault.' },
         { title: '6. Выплаты из FeeVault', body: 'Накопленные комиссии доступны для проверки и вывода на странице /earnings.' },
       ],
+    },
+    mascot: {
+      buySuccess: 'Отличная покупка! 🚀',
+      sellSuccess: 'Сделка закрыта! Чистый своп ✨',
+      txPending: 'Жду подтверждение в GIWA Sepolia…',
+      txSuccess: 'Транзакция подтверждена!',
+      txError: 'Упс, транзакция отменена или не прошла.',
+      hide: 'Скрыть',
+      show: 'Показать',
     },
   },
   zh: {
@@ -600,6 +618,15 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
         { title: '6. FeeVault 领取', body: '所有累计交易费用可在 /earnings 查询并直接领取到钱包。' },
       ],
     },
+    mascot: {
+      buySuccess: '买入成功！🚀',
+      sellSuccess: '卖出成功！干净利落 ✨',
+      txPending: '正在 GIWA Sepolia 确认中…',
+      txSuccess: '交易已确认！',
+      txError: '哎呀，交易失败或已取消。',
+      hide: '隐藏',
+      show: '显示吉祥物',
+    },
   },
   ko: {
     nav: {
@@ -793,6 +820,15 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
         { title: '5. AYVault 볼트', body: '/staking에서 ETH ↔ WETH 변환 및 AYVault 예치/출금이 가능합니다.' },
         { title: '6. FeeVault 청구', body: '누적 수수료는 /earnings에서 즉시 확인하고 지갑으로 청구할 수 있습니다.' },
       ],
+    },
+    mascot: {
+      buySuccess: '매수 성공! 🚀',
+      sellSuccess: '매도 완료! 깔끔한 스왑 ✨',
+      txPending: 'GIWA Sepolia에서 확인 중…',
+      txSuccess: '트랜잭션이 확인되었습니다!',
+      txError: '앗, 트랜잭션이 실패하거나 취소됐어요.',
+      hide: '숨기기',
+      show: '마스코트 보기',
     },
   },
   ja: {
@@ -988,6 +1024,15 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
         { title: '6. FeeVault 請求', body: '発生した手数料は /earnings で確認・請求できます。' },
       ],
     },
+    mascot: {
+      buySuccess: '購入完了！🚀',
+      sellSuccess: '売却完了！ナイススワップ ✨',
+      txPending: 'GIWA Sepoliaで確認中…',
+      txSuccess: 'トランザクション完了！',
+      txError: 'おっと、失敗またはキャンセルされました。',
+      hide: '非表示',
+      show: '表示する',
+    },
   },
   ar: {
     nav: {
@@ -1181,6 +1226,15 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
         { title: '5. خزنة AYVault', body: 'من صفحة /staking يمكنك التحويل بين ETH وWETH والإيداع أو الاسترداد.' },
         { title: '6. مطالبات FeeVault', body: 'يتم عرض الرسوم المتراكمة وسحبها مباشرة من صفحة /earnings.' },
       ],
+    },
+    mascot: {
+      buySuccess: 'شراء موفق! 🚀',
+      sellSuccess: 'تم البيع بنجاح! ✨',
+      txPending: 'جارٍ التأكيد على GIWA Sepolia…',
+      txSuccess: 'تم تأكيد المعاملة!',
+      txError: 'عذرًا، فشلت المعاملة أو تم إلغاؤها.',
+      hide: 'إخفاء',
+      show: 'إظهار التميمة',
     },
   },
   es: {
@@ -1376,6 +1430,15 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
         { title: '6. FeeVault', body: 'Consulta y reclama tus comisiones acumuladas directamente en /earnings.' },
       ],
     },
+    mascot: {
+      buySuccess: '¡Buena compra! 🚀',
+      sellSuccess: '¡Venta confirmada! ✨',
+      txPending: 'Confirmando en GIWA Sepolia…',
+      txSuccess: '¡Transacción confirmada!',
+      txError: 'Ups, la transacción falló o se canceló.',
+      hide: 'Ocultar',
+      show: 'Mostrar mascota',
+    },
   },
   pt: {
     nav: {
@@ -1569,6 +1632,15 @@ export const DICTIONARIES: Record<Locale, TranslationDict> = {
         { title: '5. Cofre AYVault', body: 'Em /staking converta ETH ↔ WETH e deposite ou resgate cotas do AYVault.' },
         { title: '6. FeeVault', body: 'Acompanhe e resgate taxas acumuladas diretamente em /earnings.' },
       ],
+    },
+    mascot: {
+      buySuccess: 'Ótima compra! 🚀',
+      sellSuccess: 'Venda confirmada! ✨',
+      txPending: 'Confirmando na GIWA Sepolia…',
+      txSuccess: 'Transação confirmada!',
+      txError: 'Ops, a transação falhou ou foi cancelada.',
+      hide: 'Ocultar',
+      show: 'Mostrar mascote',
     },
   },
 };

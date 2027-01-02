@@ -314,3 +314,115 @@ html[data-theme='light'] .status-pill-migrated {
   color: #047857;
   border: 1px solid #a7f3d0;
 }
+
+/* ============================================================================
+ * Dark-theme ambient violet glow + faint thin grid (light theme untouched)
+ * ============================================================================ */
+html:not([data-theme='light']) .liberty-app-shell {
+  background-color: var(--brand-bg);
+  background-image:
+    radial-gradient(640px 420px at 8% 0%, rgba(124, 92, 255, 0.14), transparent 68%),
+    radial-gradient(640px 420px at 92% 4%, rgba(99, 102, 241, 0.11), transparent 68%),
+    radial-gradient(520px 360px at 50% 100%, rgba(124, 92, 255, 0.06), transparent 72%),
+    linear-gradient(to right, rgba(167, 139, 250, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(167, 139, 250, 0.04) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 52px 52px, 52px 52px;
+  background-attachment: fixed, fixed, fixed, scroll, scroll;
+}
+
+/* ============================================================================
+ * Liberty Mascot animations
+ * ============================================================================ */
+@keyframes mascotFloat {
+  0%, 100% {
+    transform: translateY(0px) scale(1);
+  }
+  50% {
+    transform: translateY(-5px) scale(1.012);
+  }
+}
+
+@keyframes mascotPulse {
+  0%, 100% {
+    transform: scale(1);
+    filter: drop-shadow(0 8px 18px rgba(124, 92, 255, 0.24));
+  }
+  50% {
+    transform: scale(1.035);
+    filter: drop-shadow(0 12px 26px rgba(167, 139, 250, 0.45));
+  }
+}
+
+@keyframes mascotPop {
+  0% {
+    transform: scale(0.92) translateY(6px);
+  }
+  35% {
+    transform: scale(1.08) translateY(-10px);
+  }
+  65% {
+    transform: scale(0.99) translateY(-2px);
+  }
+  100% {
+    transform: scale(1) translateY(0px);
+  }
+}
+
+@keyframes mascotShake {
+  0%, 100% {
+    transform: translateX(0px);
+  }
+  20% {
+    transform: translateX(-5px) rotate(-1.5deg);
+  }
+  40% {
+    transform: translateX(5px) rotate(1.5deg);
+  }
+  60% {
+    transform: translateX(-3px) rotate(-1deg);
+  }
+  80% {
+    transform: translateX(3px) rotate(1deg);
+  }
+}
+
+@keyframes mascotBubbleIn {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0px) scale(1);
+  }
+}
+
+.mascot-idle {
+  animation: mascotFloat 4.2s ease-in-out infinite;
+}
+
+.mascot-pending {
+  animation: mascotPulse 1.5s ease-in-out infinite;
+}
+
+.mascot-success {
+  animation: mascotPop 620ms cubic-bezier(0.22, 1, 0.36, 1) 1, mascotFloat 3.4s ease-in-out 620ms infinite;
+}
+
+.mascot-error {
+  animation: mascotShake 480ms ease-in-out 1;
+}
+
+.mascot-bubble {
+  animation: mascotBubbleIn 220ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mascot-idle,
+  .mascot-pending,
+  .mascot-success,
+  .mascot-error,
+  .mascot-bubble {
+    animation: none;
+  }
+}

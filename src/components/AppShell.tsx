@@ -27,6 +27,7 @@ import { BRAND_CONFIG } from '@/config/brand';
 import { useLaunchpad } from '@/components/RoleProvider';
 import { useTheme } from '@/components/ThemeProvider';
 import { LiveTickerStrip } from '@/components/LiveTickerStrip';
+import { LibertyMascot } from '@/components/LibertyMascot';
 import { WalletButton } from '@/components/WalletButton';
 import { useI18n } from '@/i18n/I18nProvider';
 import { LOCALE_OPTIONS, type Locale } from '@/i18n/types';
@@ -68,7 +69,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const socialItems = rawSocialItems.filter((x): x is SidebarLink => x !== null);
 
   return (
-    <div className="flex min-h-screen flex-col bg-canvas text-graphite-900">
+    <div className="liberty-app-shell flex min-h-screen flex-col bg-canvas text-graphite-900">
       {/* Sleek trading-terminal top header */}
       <header className="sticky top-0 z-30 border-b border-graphite-100 bg-surface/90 backdrop-blur-md">
         <div className="mx-auto flex w-full max-w-[1920px] flex-wrap items-center justify-between gap-3 px-4 py-3 lg:px-6">
@@ -202,6 +203,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               )}
             </div>
           )}
+
+          <LibertyMascot />
         </aside>
 
         <main className="min-w-0 space-y-6">{children}</main>

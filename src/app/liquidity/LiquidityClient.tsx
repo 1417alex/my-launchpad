@@ -70,6 +70,7 @@ import {
 } from '@/lib/discover-giwa-launches';
 import { readSavedCurves, upsertSavedCurve, type SavedCurveEntry } from '@/lib/launched-tokens';
 import { getEthereumProvider, shortAddress } from '@/lib/wallet';
+import { emitMascotEvent } from '@/lib/mascot';
 
 const NOT_A_CURVE_MSG =
   'This address is not an active bonding curve contract — choose a token from the dropdown or paste its curve address.';
@@ -1891,14 +1892,17 @@ function LiquidityContent({ initialLaunches = [] }: { initialLaunches?: Discover
 
       setTxHash(hash);
       setStatusMsg('Graduating token to ALMM pool on GIWA Sepolia...');
+      emitMascotEvent({ state: 'pending', key: 'txPending' });
       const receipt = await waitForReceipt(hash);
       if (!receipt) {
         setStatusMsg('Graduation transaction is still pending — check explorer below.');
       } else if (receipt.status !== '0x1') {
         setStatusMsg(null);
         setErrorMsg('Graduation transaction reverted on-chain.');
+        emitMascotEvent({ state: 'error', key: 'txError' });
       } else {
         setStatusMsg('Token graduated! Pool is now live on ALMM.');
+        emitMascotEvent({ state: 'success', key: 'txSuccess' });
         const updatedList = upsertSavedCurve({
           curveAddress: curveAddr,
           tokenAddress: snapshot.baseToken,
@@ -1941,6 +1945,7 @@ function LiquidityContent({ initialLaunches = [] }: { initialLaunches?: Discover
       }
     } catch (err) {
       setErrorMsg(friendlyRpcError(err, 'Graduation failed.'));
+      emitMascotEvent({ state: 'error', key: 'txError' });
     } finally {
       setBusy(false);
     }
@@ -2226,15 +2231,18 @@ function LiquidityContent({ initialLaunches = [] }: { initialLaunches?: Discover
 
       setLiqTxHash(hash);
       setLiqStatusMsg('Deposit broadcast on GIWA Sepolia. Waiting for confirmation...');
+      emitMascotEvent({ state: 'pending', key: 'txPending' });
       const receipt = await waitForReceipt(hash);
       if (!receipt) {
         setLiqStatusMsg('Transaction still pending — track it on the explorer link below.');
       } else if (receipt.status !== '0x1') {
         setLiqStatusMsg(null);
         setLiqErrorMsg('Liquidity deposit reverted on-chain.');
+        emitMascotEvent({ state: 'error', key: 'txError' });
       } else {
         setLiqErrorMsg(null);
         setLiqStatusMsg(t.liquidity.liquidityAddedSuccess);
+        emitMascotEvent({ state: 'success', key: 'txSuccess' });
         setBaseAmountInput('');
         if (poolManagerKind === 'clv3') {
           const mintedId = extractMintedClv3TokenId(receipt.logs, address);
@@ -2260,6 +2268,7 @@ function LiquidityContent({ initialLaunches = [] }: { initialLaunches?: Discover
       } else {
         setLiqErrorMsg(friendlyRpcError(err, 'Failed to add liquidity.'));
       }
+      emitMascotEvent({ state: 'error', key: 'txError' });
     } finally {
       setLiqStepLabel(null);
       setLiqBusy(false);
@@ -2459,9 +2468,11 @@ function LiquidityContent({ initialLaunches = [] }: { initialLaunches?: Discover
       } else if (receipt.status !== '0x1') {
         setLiqStatusMsg(null);
         setLiqErrorMsg('Remove liquidity transaction reverted on-chain.');
+        emitMascotEvent({ state: 'error', key: 'txError' });
       } else {
         setLiqErrorMsg(null);
         setLiqStatusMsg(t.liquidity.liquidityRemovedSuccess);
+        emitMascotEvent({ state: 'success', key: 'txSuccess' });
         if (poolManagerKind === 'clv3' && removePct === 100) {
           const closedStr = id.toString();
           recentlyClosedPositionIdsRef.current.set(closedStr, Date.now() + 15_000);
@@ -2475,6 +2486,7 @@ function LiquidityContent({ initialLaunches = [] }: { initialLaunches?: Discover
       }
     } catch (err) {
       setLiqErrorMsg(friendlyRpcError(err, 'Failed to remove liquidity.'));
+      emitMascotEvent({ state: 'error', key: 'txError' });
     } finally {
       setLiqStepLabel(null);
       setLiqBusy(false);
@@ -2534,13 +2546,16 @@ function LiquidityContent({ initialLaunches = [] }: { initialLaunches?: Discover
       } else if (receipt.status !== '0x1') {
         setLiqStatusMsg(null);
         setLiqErrorMsg('Claim fees transaction reverted on-chain.');
+        emitMascotEvent({ state: 'error', key: 'txError' });
       } else {
         setLiqErrorMsg(null);
         setLiqStatusMsg(t.liquidity.feesClaimedSuccess);
+        emitMascotEvent({ state: 'success', key: 'txSuccess' });
         triggerPostTxRefresh(snapshot, AMMORA_GIWA_CLV3_POSITION_MANAGER);
       }
     } catch (err) {
       setLiqErrorMsg(friendlyRpcError(err, 'Failed to claim fees.'));
+      emitMascotEvent({ state: 'error', key: 'txError' });
     } finally {
       setLiqStepLabel(null);
       setLiqBusy(false);
