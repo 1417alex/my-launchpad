@@ -321,12 +321,12 @@ html[data-theme='light'] .status-pill-migrated {
 html:not([data-theme='light']) .liberty-app-shell {
   background-color: var(--brand-bg);
   background-image:
-    radial-gradient(640px 420px at 8% 0%, rgba(124, 92, 255, 0.14), transparent 68%),
-    radial-gradient(640px 420px at 92% 4%, rgba(99, 102, 241, 0.11), transparent 68%),
-    radial-gradient(520px 360px at 50% 100%, rgba(124, 92, 255, 0.06), transparent 72%),
-    linear-gradient(to right, rgba(167, 139, 250, 0.04) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(167, 139, 250, 0.04) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 100% 100%, 52px 52px, 52px 52px;
+    radial-gradient(720px 480px at 6% 0%, rgba(124, 92, 255, 0.22), transparent 68%),
+    radial-gradient(720px 480px at 94% 4%, rgba(99, 102, 241, 0.18), transparent 68%),
+    radial-gradient(560px 380px at 50% 100%, rgba(124, 92, 255, 0.09), transparent 72%),
+    linear-gradient(to right, rgba(167, 139, 250, 0.10) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(167, 139, 250, 0.10) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 48px 48px, 48px 48px;
   background-attachment: fixed, fixed, fixed, scroll, scroll;
 }
 

@@ -112,40 +112,38 @@ export function LibertyMascot() {
   }
 
   return (
-    <div className="relative hidden flex-col items-center pt-1 lg:flex">
+    <div className="relative hidden w-full flex-col items-center pt-2 lg:flex">
       {bubbleText && state !== 'idle' && (
         <div
           key={`bubble-${animNonce}`}
-          className="mascot-bubble mb-2 w-full rounded-xl border border-accent-500/50 bg-[#121322]/90 px-3 py-2 text-center text-[11px] font-medium leading-snug text-violet-100 shadow-[0_0_20px_-6px_rgba(124,92,255,0.55)] backdrop-blur-md"
+          className="mascot-bubble mb-2 w-full max-w-full rounded-2xl border border-accent-500/60 bg-[#121322]/90 px-3.5 py-2 text-center text-xs font-medium leading-snug text-violet-100 shadow-[0_0_22px_-6px_rgba(124,92,255,0.6)] backdrop-blur-md"
         >
           {bubbleText}
         </div>
       )}
 
-      <div className="group relative flex w-full flex-col items-center rounded-2xl border border-graphite-100/70 bg-surface/40 px-2 pb-2 pt-3 backdrop-blur-sm transition hover:border-accent-500/35">
-        <button
-          type="button"
-          onClick={() => toggleHidden(true)}
-          title={t.mascot.hide}
-          aria-label={t.mascot.hide}
-          className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-md border border-transparent px-1.5 py-0.5 text-[10px] font-medium text-graphite-500 opacity-70 transition hover:border-graphite-100 hover:bg-canvas/70 hover:text-graphite-900 hover:opacity-100"
-        >
-          <EyeOff className="h-3 w-3" />
-          <span>{t.mascot.hide}</span>
-        </button>
-
-        <div className="pointer-events-none flex h-[176px] w-full items-end justify-center overflow-visible">
-          <img
-            key={`img-${state}-${animNonce}`}
-            src={MASCOT_SRC[state]}
-            alt="Liberty mascot"
-            width={168}
-            height={176}
-            draggable={false}
-            className={`max-h-[172px] w-auto select-none object-contain drop-shadow-[0_10px_22px_rgba(124,92,255,0.22)] ${MASCOT_ANIM_CLASS[state]}`}
-          />
-        </div>
+      <div className="pointer-events-none flex h-[222px] w-full items-end justify-center overflow-visible">
+        <img
+          key={`img-${state}-${animNonce}`}
+          src={MASCOT_SRC[state]}
+          alt="Liberty mascot"
+          width={220}
+          height={222}
+          draggable={false}
+          className={`max-h-[220px] w-auto max-w-full select-none object-contain drop-shadow-[0_0_18px_rgba(139,92,246,0.32)] ${MASCOT_ANIM_CLASS[state]}`}
+        />
       </div>
+
+      <button
+        type="button"
+        onClick={() => toggleHidden(true)}
+        title={t.mascot.hide}
+        aria-label={t.mascot.hide}
+        className="mt-1 inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-medium text-graphite-500 opacity-60 transition hover:bg-surface/60 hover:text-graphite-900 hover:opacity-100"
+      >
+        <EyeOff className="h-3 w-3" />
+        <span>{t.mascot.hide}</span>
+      </button>
     </div>
   );
 }
